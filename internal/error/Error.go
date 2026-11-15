@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -41,15 +42,20 @@ func InitSystemError(log *slog.Logger) *SystemError {
 	}
 }
 
-func (r *SystemError) NewError(ctx context.Context, message, trace string, errorCode int, err error) {
+func (r *SystemError) NewError(ctx context.Context, message string, errorCode int, err error) {
+	// The caller of NewError: used for the trace and for the log's source.
+	var pcs [1]uintptr
+	runtime.Callers(2, pcs[:]) // skip runtime.Callers and NewError
+	caller := pcs[0]
+
 	daemonErr := DaemonError{
 		Message:   message,
-		Trace:     trace,
+		Trace:     funcName(caller),
 		ErrorCode: errorCode,
 		Err:       err,
 	}
 
-	r.logError(ctx, daemonErr)
+	r.logError(ctx, daemonErr, caller)
 
 	select {
 	case r.errBuff <- daemonErr:
@@ -57,8 +63,16 @@ func (r *SystemError) NewError(ctx context.Context, message, trace string, error
 	}
 }
 
-// logError logs with the source of NewError's caller, not this file.
-func (r *SystemError) logError(ctx context.Context, e DaemonError) {
+func funcName(pc uintptr) string {
+	frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+	name := frame.Function
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	return name
+}
+
+func (r *SystemError) logError(ctx context.Context, e DaemonError, caller uintptr) {
 	level := slog.LevelWarn
 	if e.ErrorCode != ErrInvalidData && e.ErrorCode != ErrNoResponse {
 		level = slog.LevelError // ErrFatal, or an unknown code
@@ -68,11 +82,7 @@ func (r *SystemError) logError(ctx context.Context, e DaemonError) {
 		return
 	}
 
-	// Skip runtime.Callers, logError and NewError.
-	var pcs [1]uintptr
-	runtime.Callers(3, pcs[:])
-
-	rec := slog.NewRecord(time.Now(), level, e.Message, pcs[0])
+	rec := slog.NewRecord(time.Now(), level, e.Message, caller)
 	rec.AddAttrs(slog.Int("code", e.ErrorCode))
 	if e.Trace != "" {
 		rec.AddAttrs(slog.String("trace", e.Trace))
@@ -93,7 +103,7 @@ func (r *SystemError) HandleError(ctx context.Context, shutdown context.CancelCa
 			case ErrInvalidData, ErrNoResponse:
 				continue
 			case ErrFatal:
-				r.log.Error("fatal error, shutting down daemon", "error", e.Message)
+				r.log.Error("fatal error, shutting down daemon", "error", e.Message, "trace", e.Trace)
 				shutdown(e)
 				return
 			default:

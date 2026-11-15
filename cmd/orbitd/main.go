@@ -9,6 +9,7 @@ import (
 	"sync"
 	"syscall"
 
+	master_daemon "github.com/raiashpanda007/orbit/internal/daemon/master"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/logger"
 )
@@ -38,12 +39,8 @@ func run() int {
 	}
 	defer log.Close()
 
-	// A fatal daemon error cancels ctx (with the error as its cause), the same
-	// way SIGINT/SIGTERM does, so there is one shutdown path.
 	ctx, shutdown := context.WithCancelCause(ctx)
 
-	// One error system for the whole daemon; pass it (with ctx) into the
-	// master/worker daemons.
 	sysErr := system_error.InitSystemError(log.Logger)
 
 	var wg sync.WaitGroup
@@ -62,6 +59,7 @@ func run() int {
 
 	if role == "master" {
 		log.Info("orbitd started as master")
+		master_daemon.Start(ctx, *sysErr, *log.Logger)
 	} else if role == "worker" {
 		log.Info("orbitd started as worker")
 	} else {
