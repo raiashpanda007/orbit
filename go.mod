@@ -3,6 +3,7 @@ module github.com/raiashpanda007/orbit
 go 1.27.3
 
 require (
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/google/uuid v1.6.0
 	github.com/moby/moby/v2 v2.0.0-beta.0
 	github.com/spf13/cobra v1.10.2
