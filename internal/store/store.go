@@ -2,48 +2,27 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/v2/pkg/namesgenerator"
+	master_routes "github.com/raiashpanda007/orbit/internal/daemon/master/routes"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
+	"github.com/raiashpanda007/orbit/internal/types"
+	"github.com/raiashpanda007/orbit/internal/utils"
 )
 
-type STORE struct {
-	ID      string `json:"id"`
-	ROLE    string `json:"role"`
-	NAME    string `json:"name"`
-	PAYLOAD string `json:"payload"`
-	mu      sync.RWMutex
-}
-
-type MASTER_STORE_PAYLOAD struct {
-	Nodes []NODE `json:"nodes"`
-}
-type NODE_STORE_PAYLOAD struct {
-	Node NODE `json:"node"`
-}
-
-type NODE struct {
-	ID       string   `json:"id"`
-	NAME     string   `json:"name"`
-	IP       string   `json:"ip"`
-	PORT     int      `json:"port"`
-	CPU      float32  `json:"cpu"`
-	MEM      float32  `json:"memory"`
-	STORAGE  float32  `json:"storage"`
-	MetaData []string `json:"metadata,omitempty"`
-}
-
-func InitStore(ctx context.Context, role string, log slog.Logger, sysError system_error.SystemError) {
-	val, flag, err := GetSavedStore(role)
+func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError) {
+	_, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
 	}
+	// NO SAVED STORE
 
 	if !flag {
-		store := &STORE{
+		store := &types.STORE{
 			ID:   uuid.New().String(),
 			ROLE: role,
 			NAME: namesgenerator.GetRandomName(0),
@@ -55,6 +34,26 @@ func InitStore(ctx context.Context, role string, log slog.Logger, sysError syste
 			// Second start discovery .. and get nodes ..
 			// bring them in memory then
 			// Then ping the node .. and get data ..
+			nodes := []types.NODE{}
+			masterPayload := types.MASTER_STORE_PAYLOAD{
+				Nodes: nodes,
+			}
+
+			masterPayloadByte, err := json.Marshal(masterPayload)
+
+			msPayloadStr := string(masterPayloadByte)
+
+			// assign store master payload
+
+			store.PAYLOAD = msPayloadStr
+
+			if err != nil {
+				sysError.NewError(ctx, "INVALID JSON", 3, err)
+				return
+			}
+
+			wg := &sync.WaitGroup{}
+			utils.StartRandomPortServer(ctx, wg, sysError, log, master_routes.MasterWorkerRouter(store, sysError, log))
 
 		}
 

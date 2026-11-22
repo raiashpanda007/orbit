@@ -59,7 +59,7 @@ func run() int {
 
 	if role == "master" {
 		log.Info("orbitd started as master")
-		master_daemon.Start(ctx, *sysErr, *log.Logger)
+		master_daemon.Start(ctx, sysErr, log.Logger)
 	} else if role == "worker" {
 		log.Info("orbitd started as worker")
 	} else {

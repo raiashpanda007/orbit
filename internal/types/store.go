@@ -1,0 +1,158 @@
+package types
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const storeDIRName = ".orbit"
+
+type STORE struct {
+	ID           string `json:"id"`
+	ROLE         string `json:"role"`
+	NAME         string `json:"name"`
+	PAYLOAD      string `json:"payload,omitempty"`
+	mu           sync.RWMutex
+	IP           string `json:"ip"`
+	NETWORK_PORT int    `json:"networkPort"`
+}
+
+type MASTER_STORE_PAYLOAD struct {
+	Nodes []NODE `json:"nodes"`
+}
+type NODE_STORE_PAYLOAD struct {
+	Node NODE `json:"node"`
+}
+
+func (s *STORE) save() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("find home directory: %w", err)
+	}
+	dir := filepath.Join(home, storeDIRName)
+	path := filepath.Join(dir, strings.ToLower(s.ROLE)+".json")
+
+	storeByte, err := json.Marshal(s)
+
+	if err != nil {
+		return err
+	}
+
+	err = os.WriteFile(path, storeByte, 0644)
+
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func payloadStructForRole(role string) (any, error) {
+	switch strings.ToLower(role) {
+	case "master":
+		return &MASTER_STORE_PAYLOAD{}, nil
+	case "worker":
+		return &NODE_STORE_PAYLOAD{}, nil
+	default:
+		return nil, fmt.Errorf("invalid store role %q: must be master or worker", role)
+	}
+}
+
+// decodePayload turns PAYLOAD JSON into the role's Go struct. Caller must hold s.mu.
+func (s *STORE) decodePayload() (any, error) {
+	target, err := payloadStructForRole(s.ROLE)
+	if err != nil {
+		return nil, err
+	}
+	if s.PAYLOAD == "" {
+		return target, nil
+	}
+	if err := json.Unmarshal([]byte(s.PAYLOAD), target); err != nil {
+		return nil, err
+	}
+	return target, nil
+}
+
+// encodePayload writes a role payload struct as JSON into PAYLOAD. Caller must hold s.mu.
+func (s *STORE) encodePayload(payload any) error {
+	switch strings.ToLower(s.ROLE) {
+	case "master":
+		switch payload.(type) {
+		case MASTER_STORE_PAYLOAD, *MASTER_STORE_PAYLOAD:
+		default:
+			return fmt.Errorf("master store payload must be MASTER_STORE_PAYLOAD")
+		}
+	case "worker":
+		switch payload.(type) {
+		case NODE_STORE_PAYLOAD, *NODE_STORE_PAYLOAD:
+		default:
+			return fmt.Errorf("worker store payload must be NODE_STORE_PAYLOAD")
+		}
+	default:
+		return fmt.Errorf("invalid store role %q: must be master or worker", s.ROLE)
+	}
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	s.PAYLOAD = string(raw)
+	return nil
+}
+
+// DecodePayload returns PAYLOAD as MASTER_STORE_PAYLOAD (master) or NODE_STORE_PAYLOAD (worker).
+func (s *STORE) DecodePayload() (any, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.decodePayload()
+}
+
+// EncodePayload sets PAYLOAD from a MASTER_STORE_PAYLOAD or NODE_STORE_PAYLOAD matching s.ROLE.
+func (s *STORE) EncodePayload(payload any) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.encodePayload(payload)
+}
+
+func (s *STORE) GetInfo() STORE {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return STORE{
+		ID:           s.ID,
+		ROLE:         s.ROLE,
+		NAME:         s.NAME,
+		PAYLOAD:      s.PAYLOAD,
+		IP:           s.IP,
+		NETWORK_PORT: s.NETWORK_PORT,
+	}
+}
+
+func (s *STORE) AddNodes(node NODE) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+	payload, ok := decoded.(*MASTER_STORE_PAYLOAD)
+	if !ok {
+		return fmt.Errorf("store role %q cannot add nodes", s.ROLE)
+	}
+
+	payload.Nodes = append(payload.Nodes, node)
+
+	if err := s.encodePayload(payload); err != nil {
+		return err
+	}
+
+	if err := s.save(); err != nil {
+		return err
+	}
+	// TODO: Create a channel and jo a side function ko call jo health check krega
+	return nil
+}
