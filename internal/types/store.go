@@ -156,3 +156,17 @@ func (s *STORE) AddNodes(node NODE) error {
 	// TODO: Create a channel and jo a side function ko call jo health check krega
 	return nil
 }
+
+func (s *STORE) AddPort(port int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.NETWORK_PORT = port
+
+	err := s.save()
+	if err != nil {
+		return err
+	}
+
+	return nil
+}

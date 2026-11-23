@@ -21,6 +21,8 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 	}
 	// NO SAVED STORE
 
+	// TODO: Check that saved nodes are still available or not
+	// TODO: make sure to add logic to try again on the same port .. (when retrieving store infor from the JSON.)
 	if !flag {
 		store := &types.STORE{
 			ID:   uuid.New().String(),
@@ -29,8 +31,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		}
 		// Create a new store
 		if role == "master" {
-			// Now find the nodes ...
-			// First start server (that will recieve msg from nodes .. )
+			// First start server (that will recieve msg from nodes .. ) DONE.
 			// Second start discovery .. and get nodes ..
 			// bring them in memory then
 			// Then ping the node .. and get data ..
@@ -53,7 +54,14 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			}
 
 			wg := &sync.WaitGroup{}
-			utils.StartRandomPortServer(ctx, wg, sysError, log, master_routes.MasterWorkerRouter(store, sysError, log))
+
+			port := utils.StartRandomPortServer(ctx, wg, sysError, log, master_routes.MasterWorkerRouter(store, sysError, log))
+
+			err = store.AddPort(port)
+			if err != nil {
+				sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", 3, err)
+				return
+			}
 
 		}
 

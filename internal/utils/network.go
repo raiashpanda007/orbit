@@ -3,7 +3,6 @@ package utils
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,10 +15,11 @@ import (
 
 const serverShutdownTimeout = 5 * time.Second
 
-func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router) (port int, err error) {
+func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router) (port int) {
 	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
-		return 0, fmt.Errorf("listen on random port: %w", err)
+		sysError.NewError(ctx, "listen on random port", system_error.ErrFatal, err)
+		return 0
 	}
 	port = listener.Addr().(*net.TCPAddr).Port
 
@@ -50,5 +50,5 @@ func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *sy
 	})
 
 	log.Info("http server listening", "port", port)
-	return port, nil
+	return port
 }
