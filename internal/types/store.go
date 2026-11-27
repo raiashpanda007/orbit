@@ -24,8 +24,17 @@ type STORE struct {
 type MASTER_STORE_PAYLOAD struct {
 	Nodes []NODE `json:"nodes"`
 }
+
+type MASTER_NODE_INFO struct {
+	ID           string `json:"id"`
+	NAME         string `json:"name"`
+	IP           string `json:"ip"`
+	NETWORK_PORT int    `json:"port"`
+}
+
 type NODE_STORE_PAYLOAD struct {
-	Node NODE `json:"node"`
+	Node       NODE `json:"node"`
+	MasterInfo MASTER_NODE_INFO
 }
 
 func (s *STORE) save() error {
@@ -165,6 +174,32 @@ func (s *STORE) AddPort(port int) error {
 
 	err := s.save()
 	if err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *STORE) AddMasterInfoForWorker(masterInfo MASTER_NODE_INFO) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+	payload, ok := decoded.(*NODE_STORE_PAYLOAD)
+	if !ok {
+		return fmt.Errorf("store role %q cannot add master info", s.ROLE)
+	}
+
+	payload.MasterInfo = masterInfo
+
+	if err := s.encodePayload(payload); err != nil {
+		return err
+	}
+
+	if err := s.save(); err != nil {
 		return err
 	}
 
