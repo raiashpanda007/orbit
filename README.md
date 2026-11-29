@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. Most of what this README describes is planned, not built. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. The master process only serves on a first start, the worker does not start its work, and discovery is not wired in. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -35,6 +35,8 @@ Every machine runs the Orbit daemon (`orbitd`) in one of two roles.
 
 Users interact with their local daemon through the `orbit` CLI. The daemon does the long-running work: discovery, networking, node management and the other background services.
 
+Today the CLI only prints help. `orbitd master` brings up a store and an HTTP server on the first start. `orbitd worker` accepts the role and then waits. It does not register or store anything yet.
+
 ## Architecture
 
 ```mermaid
@@ -42,45 +44,90 @@ flowchart LR
     user([User]) --> cli["orbit CLI"]
 
     subgraph local["This machine"]
-        cli -- "local API (transport TBD)" --> daemon["orbitd daemon"]
-        daemon --> store[("JSON store")]
+        cli -- "not connected yet" --> daemon["orbitd"]
+        daemon --> store[("~/.orbit/role.json")]
+        daemon --> http["HTTP :random"]
     end
 
     subgraph lan["Local network"]
-        master["orbitd (master)"]
-        w1["orbitd (worker)"]
-        w2["orbitd (worker)"]
-        master <-- "discovery + coordination" --> w1
-        master <-- "discovery + coordination" --> w2
+        master["orbitd master"]
+        w1["orbitd worker"]
+        master -. "mDNS helpers exist, not called" .-> w1
     end
 
     daemon -. "is one of" .-> lan
 ```
 
-The repository is a **modular monolith**: one Go module, two independent binaries, and shared packages under `internal/`.
+The repository is a **modular monolith**: one Go module, two binaries, and shared packages under `internal/`.
 
 ```mermaid
 flowchart TB
     orbit["cmd/orbit"] --> cli["internal/cli"]
     orbitd["cmd/orbitd"] --> logger["internal/logger"]
+    orbitd --> err["internal/error"]
+    orbitd --> master["internal/daemon/master"]
     cli --> logger
+    master --> store["internal/store"]
+    master --> http["routes and controllers"]
+    http --> utils["internal/utils"]
+    store --> types["internal/types"]
+    mdns["master/mdns and worker/mdns"] -.->|"not called from startup"| master
 ```
 
 ## Status
 
+Checked against the tree on 28 Nov 2026. "Partial" means the code is in the repo and does not yet meet the behavior described.
+
 | Area | Status |
 |---|---|
-| Shared structured logger (`log/slog`; console / file / both; levels; timestamps; source file:line) | ✅ Implemented |
-| CLI root command (Cobra) with logging flags | ✅ Implemented |
-| `orbitd` entry point: root context, logger, graceful shutdown on SIGINT/SIGTERM | ✅ Placeholder |
-| Daemon lifecycle and HTTP server (`/health`) | 🛠 Planned |
-| Persistent node identity (UUID) | 🛠 Planned |
-| JSON-file store with atomic writes | 🛠 Planned |
-| CLI ↔ daemon communication | 🛠 Planned |
-| Node discovery on the LAN (mDNS) | 🛠 Planned |
-| Master–worker registration and heartbeats | 🛠 Planned |
-| Node management CLI commands | 🛠 Planned |
-| Workload scheduling | 🛠 Planned |
+| Shared structured logger (`log/slog`; console / file / both; levels; timestamps; source file:line; per-OS log path) | ✅ Implemented |
+| CLI root command (Cobra) with `--log-level`, `--log-output`, `--log-file` | ✅ Implemented |
+| Daemon error handling (warn and continue, or fatal shutdown with exit 1) | ✅ Implemented |
+| `orbitd` process: root context, logger, SIGINT/SIGTERM, `master` or `worker` argument | ✅ Implemented |
+| JSON store file (`~/.orbit/master.json` or `worker.json`), UUID, random name, mutex, save on mutation | 🟡 Partial |
+| Master HTTP server on a random port, with shutdown | 🟡 Partial |
+| Master routes: `POST /node`, `GET /health-check`, `GET /master` | 🟡 Partial |
+| mDNS browse and register for `_orbit._tcp` | 🟡 Partial |
+| Reload of an existing store on the next start | 🛠 Not built |
+| Worker startup (store, advertise, find the master) | 🛠 Not built |
+| CLI ↔ daemon communication and node commands | 🛠 Not built |
+| Worker heartbeats and failure detection | 🛠 Not built |
+| Resource reporting (CPU, memory, disk) | 🛠 Not built |
+| Workload scheduling | 🛠 Not built |
+| Tests and CI | 🛠 Not built |
+
+### What a first `orbitd master` actually does
+
+1. Opens the slog logger to the console and to the orbitd log file.
+2. Starts the fatal-error loop. Error code 3 cancels the process. Codes 1 and 2 are logged and ignored.
+3. If `~/.orbit/master.json` is missing or empty, creates it, mints a UUID, picks a random name, and starts an HTTP server on port `:0`.
+4. The listen port is written back onto the store.
+5. The process then waits for SIGINT, SIGTERM, or a fatal error.
+
+Routes on that server, with no path prefix:
+
+| Method | Path | Behavior |
+|---|---|---|
+| `POST` | `/node` | Decodes a node JSON body, appends it to the master payload, and writes the file. |
+| `GET` | `/health-check` | Returns success. This is process liveness, not a worker heartbeat. |
+| `GET` | `/master` | Returns id, role, name, ip, and port. The node list is left off. |
+
+Node JSON fields are `id`, `name`, `ip`, `port`, `cpu`, `memory`, `storage`, and optional `metadata`. Nothing fills `cpu`, `memory`, or `storage`.
+
+### What is in the tree and not running
+
+- `internal/daemon/master/mdns.Discover` browses `_orbit._tcp` on `local.` for 10 seconds and logs each instance. It does not update the registry, and `master.Start` does not call it.
+- `internal/daemon/worker/mdns.RegisterNode` would advertise the same service. Nothing calls it. The TXT record is empty.
+- `STORE.AddMasterInfoForWorker` can save the master's id, name, ip, and port on a worker store. Nothing calls it.
+- `orbitd worker` logs the role and waits. It does not create `~/.orbit/worker.json`.
+
+### Known holes
+
+- A **second** `orbitd master` sees a non-empty store file and returns without loading it and without listening. The process stays up and serves nothing.
+- `save()` writes the JSON file in place. It is not an atomic replace.
+- The node's IP is never set.
+- `master.Start` does not wait on the HTTP server's `WaitGroup`, so process exit can race server shutdown.
+- There are no tests.
 
 ## Technology stack
 
@@ -89,9 +136,11 @@ flowchart TB
 | Language | Go 1.27 | ✅ In use |
 | CLI framework | [`spf13/cobra`](https://github.com/spf13/cobra) | ✅ In use |
 | Logging | `log/slog` (standard library) | ✅ In use |
-| HTTP routing | [`go-chi/chi/v5`](https://github.com/go-chi/chi) | 🛠 Planned |
-| Node identity | [`google/uuid`](https://github.com/google/uuid) | 🛠 Planned |
-| Persistence | JSON files (no database) | 🛠 Planned |
+| HTTP routing | [`go-chi/chi/v5`](https://github.com/go-chi/chi) | ✅ In use |
+| Node identity | [`google/uuid`](https://github.com/google/uuid) | ✅ In use |
+| Random node name | [`moby` namesgenerator](https://github.com/moby/moby) | ✅ In use |
+| LAN discovery | [`grandcat/zeroconf`](https://github.com/grandcat/zeroconf) | 🟡 Compiled in, not called from startup |
+| Persistence | JSON files under `~/.orbit` (no database) | 🟡 In use on first master start |
 
 The standard library is preferred wherever it is sufficient.
 
@@ -100,18 +149,23 @@ The standard library is preferred wherever it is sufficient.
 ```text
 orbit/
 ├── cmd/
-│   ├── orbit/          # CLI binary entry point
-│   └── orbitd/         # Daemon binary entry point (placeholder)
+│   ├── orbit/                 # CLI binary
+│   └── orbitd/                # Daemon binary (master and worker)
 ├── internal/
-│   ├── cli/            # Cobra root command and CLI wiring
-│   └── logger/         # Shared slog logger: levels, outputs, default log paths
+│   ├── cli/                   # Cobra root command and log flags
+│   ├── logger/                # Shared slog logger and default log paths
+│   ├── error/                 # Daemon error codes and fatal shutdown
+│   ├── store/                 # ~/.orbit/<role>.json read and STORE init
+│   ├── types/                 # Node, store, and HTTP response types
+│   ├── utils/                 # Random-port HTTP server and JSON responses
+│   └── daemon/
+│       ├── master/            # master.Start, HTTP routes, mDNS browse
+│       └── worker/mdns/       # mDNS register (not called yet)
 ├── Dockerfile          # Linux Go workspace image
 ├── docker-compose.yml  # Mounts this repo into that workspace
 ├── go.mod
 └── README.md
 ```
-
-New packages (daemon, store, node, API types, config) are added when the first code needs them, not ahead of time.
 
 ## Getting started
 
@@ -184,11 +238,25 @@ No node commands exist yet. The root command prints help and accepts the global 
 
 ### Run the daemon
 
+The role argument is required:
+
 ```sh
-./bin/orbitd
+./bin/orbitd master
+./bin/orbitd worker
 ```
 
-The placeholder daemon logs to the console and to its log file, then waits. Stop it with `Ctrl+C` or `kill <pid>` (SIGINT/SIGTERM). It logs the shutdown and exits cleanly.
+On a first master start, watch the log for `http server listening` and the chosen port. A later start does not listen until store reload exists. The worker accepts the role and waits.
+
+Stop either process with `Ctrl+C` or `kill <pid>` (SIGINT/SIGTERM). It logs the shutdown and exits. A fatal daemon error exits 1.
+
+### Store files
+
+| Role | Path |
+|---|---|
+| Master | `~/.orbit/master.json` |
+| Worker | `~/.orbit/worker.json` |
+
+The directory is created as `0700`. The first empty file is created as `0600`. Later saves use `0644`.
 
 ### Log files
 
@@ -197,6 +265,8 @@ Log lines are plain text with a timestamp, level and source location:
 ```text
 time=2026-11-11T12:29:52.510+05:30 level=INFO source=orbitd/main.go:45 msg="orbitd started" pid=67464
 ```
+
+`orbitd` always logs at info to the console and to its log file. The CLI flags above apply to `orbit`, not to `orbitd`.
 
 Default log file locations (`<name>` is `orbit` or `orbitd`):
 
@@ -214,15 +284,18 @@ go vet ./...
 go test ./...
 ```
 
+`go test ./...` currently has no tests to run.
+
 ## Roadmap
 
-1. **Foundation**: repository layout, shared logger, CLI root, daemon entry point. *(in progress)*
-2. **Daemon core**: daemon lifecycle, HTTP server with `/health`, persistent node identity, JSON store.
-3. **CLI ↔ daemon**: local communication between the CLI and the daemon on the same machine, plus the first real commands (e.g. status).
-4. **Discovery**: master and workers find each other on the LAN.
-5. **Membership**: worker registration with the master, heartbeats and health tracking.
-6. **Node management**: CLI commands to list, inspect and manage nodes.
-7. **Workloads**: scheduling work onto workers.
+1. **Foundation**: repository layout, shared logger, CLI root, daemon entry, fatal-error shutdown. *(done)*
+2. **Daemon core**: finish the JSON store so a restart loads the same identity and still serves; make writes atomic; set the node IP. *(in progress — this is the next slice)*
+3. **Master API**: keep `POST /node`, `GET /health-check`, and `GET /master`, and have a worker call them. *(routes exist; only a fresh master serves them)*
+4. **Discovery**: call the mDNS browse and register paths from startup, persist peers, and detect leave. *(helpers exist; not called)*
+5. **CLI ↔ daemon**: local communication between the CLI and the daemon on the same machine, plus the first real commands (for example status).
+6. **Membership**: worker registration with the master, heartbeats, and health tracking.
+7. **Node management**: CLI commands to list, inspect, and manage nodes.
+8. **Workloads**: scheduling work onto workers.
 
 The order and scope may change as the project evolves.
 
