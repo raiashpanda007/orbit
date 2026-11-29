@@ -11,14 +11,20 @@ import (
 
 const storeDIRName = ".orbit"
 
-type STORE struct {
+// STORE_INFO is the store's data without the lock; GetInfo returns a copy of it.
+type STORE_INFO struct {
 	ID           string `json:"id"`
 	ROLE         string `json:"role"`
 	NAME         string `json:"name"`
 	PAYLOAD      string `json:"payload,omitempty"`
-	mu           sync.RWMutex
 	IP           string `json:"ip"`
 	NETWORK_PORT int    `json:"networkPort"`
+}
+
+// STORE is the shared store; mu guards the embedded STORE_INFO.
+type STORE struct {
+	STORE_INFO
+	mu sync.RWMutex
 }
 
 type MASTER_STORE_PAYLOAD struct {
@@ -126,18 +132,12 @@ func (s *STORE) EncodePayload(payload any) error {
 	return s.encodePayload(payload)
 }
 
-func (s *STORE) GetInfo() STORE {
+// GetInfo returns a copy of the store's data, taken under the read lock.
+func (s *STORE) GetInfo() STORE_INFO {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return STORE{
-		ID:           s.ID,
-		ROLE:         s.ROLE,
-		NAME:         s.NAME,
-		PAYLOAD:      s.PAYLOAD,
-		IP:           s.IP,
-		NETWORK_PORT: s.NETWORK_PORT,
-	}
+	return s.STORE_INFO
 }
 
 func (s *STORE) AddNodes(node NODE) error {

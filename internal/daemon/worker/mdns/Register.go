@@ -9,13 +9,14 @@ import (
 	"github.com/raiashpanda007/orbit/internal/types"
 )
 
-func RegisterNode(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger, store *types.STORE, discoverdNodes chan bool) {
+func RegisterNode(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger, store *types.STORE, discoverdNodes <-chan bool) {
+	info := store.GetInfo()
 
 	server, err := zeroconf.Register(
-		store.GetInfo().NAME,
+		info.NAME,
 		"_orbit._tcp",
 		"local.",
-		store.GetInfo().NETWORK_PORT,
+		info.NETWORK_PORT,
 		[]string{
 			"", //TODO: MAKE SURE TO ADD DETAILS ABOUT WORKERS
 		},
@@ -26,6 +27,7 @@ func RegisterNode(rootCtx context.Context, sysError *system_error.SystemError, l
 		sysError.NewError(rootCtx, "UNABLE TO REGISTER WORKER ON THE mDNS", 3, err)
 		return
 	}
+	log.Info("REGISTERED DEVICE ON MDNS")
 
 	select {
 	case <-rootCtx.Done():
@@ -34,6 +36,7 @@ func RegisterNode(rootCtx context.Context, sysError *system_error.SystemError, l
 
 	case <-discoverdNodes:
 		// TODO: Save in the store too that
+		log.Info("MASTER FOUND, STOPPING mDNS REGISTRATION")
 		server.Shutdown()
 		return
 	}

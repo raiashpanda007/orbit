@@ -1,0 +1,16 @@
+services:
+  linux:
+    build: .
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - go-mod:/go/pkg/mod
+      - go-build:/root/.cache/go-build
+    stdin_open: true
+    tty: true
+    privileged: true
+    command: sleep infinity
+
+volumes:
+  go-mod:
+  go-build:

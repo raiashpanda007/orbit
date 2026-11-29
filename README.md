@@ -105,6 +105,8 @@ orbit/
 ├── internal/
 │   ├── cli/            # Cobra root command and CLI wiring
 │   └── logger/         # Shared slog logger: levels, outputs, default log paths
+├── Dockerfile          # Linux Go workspace image
+├── docker-compose.yml  # Mounts this repo into that workspace
 ├── go.mod
 └── README.md
 ```
@@ -115,9 +117,45 @@ New packages (daemon, store, node, API types, config) are added when the first c
 
 ### Requirements
 
-- Go **1.27.3** or newer (see `go.mod`)
+- **Docker** (Compose v2) for the Linux workspace below, **or**
+- Go **1.27.3** or newer on the host (see `go.mod`) if you build natively
 
-### Build
+Orbit uses Linux features (namespaces, cgroups, mDNS). On macOS or Windows, use the container so you are compiling and running on Linux while still editing files on the host.
+
+### Linux development container
+
+The Compose service `linux` is a Debian Bookworm image with Go 1.27.4, git, make, networking tools, and Avahi. The repo is bind-mounted at `/workspace`, so host edits are visible immediately. Module and build caches live in named volumes so `go` does not re-download on every start. The container runs privileged so later namespace and cgroup work can run inside it.
+
+From the repository root:
+
+```sh
+docker compose up -d --build
+docker compose exec linux bash
+```
+
+You should land in `/workspace` inside the container. Then build and run as usual:
+
+```sh
+go build -o bin/orbit  ./cmd/orbit
+go build -o bin/orbitd ./cmd/orbitd
+
+./bin/orbit --help
+./bin/orbitd worker   # or: ./bin/orbitd master
+```
+
+Useful follow-ups:
+
+| Command | What it does |
+|---|---|
+| `docker compose exec linux bash` | Open another shell in the already-running workspace |
+| `docker compose logs -f linux` | Follow container stdout |
+| `docker compose down` | Stop the workspace (named Go caches are kept) |
+| `docker compose down -v` | Stop and delete the Go module/build cache volumes |
+| `docker compose up -d --build` | Rebuild the image after `Dockerfile` changes |
+
+The first `up --build` pulls the Go image and installs packages; later starts reuse the built image. If `go` commands fail with a missing toolchain, confirm you are inside the container (`cat /etc/os-release` should report Debian) and not a host shell without Go.
+
+### Build (host or container)
 
 The two binaries build independently:
 

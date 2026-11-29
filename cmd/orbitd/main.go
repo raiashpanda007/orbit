@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	master_daemon "github.com/raiashpanda007/orbit/internal/daemon/master"
+	worker_daemon "github.com/raiashpanda007/orbit/internal/daemon/worker"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/logger"
 )
@@ -62,6 +63,7 @@ func run() int {
 		master_daemon.Start(ctx, sysErr, log.Logger)
 	} else if role == "worker" {
 		log.Info("orbitd started as worker")
+		worker_daemon.Start(ctx, sysErr, log.Logger)
 	} else {
 		log.Error("Invalid role to start daemon")
 		return 0
