@@ -2,12 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"sync"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/v2/pkg/namesgenerator"
 	master_routes "github.com/raiashpanda007/orbit/internal/daemon/master/routes"
+	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	worker_routes "github.com/raiashpanda007/orbit/internal/daemon/worker/routes"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
@@ -16,8 +18,14 @@ import (
 
 // InitStore builds the store and starts its HTTP server; returns nil on error.
 // discoverChan is for the worker's POST /master handler; master passes nil.
+
+func decodeStore(rawBytes []byte, store *types.STORE) error {
+	err := json.Unmarshal(rawBytes, store)
+
+	return err
+}
 func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool) *types.STORE {
-	_, flag, err := GetSavedStore(role)
+	rawData, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
 	}
@@ -38,10 +46,6 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		}
 		// Create a new store
 		if role == "master" {
-			// First start server (that will recieve msg from nodes .. ) DONE.
-			// Second start discovery .. and get nodes ..
-			// bring them in memory then
-			// Then ping the node .. and get data ..
 			nodes := []types.NODE{}
 			masterPayload := types.MASTER_STORE_PAYLOAD{
 				Nodes: nodes,
@@ -101,10 +105,19 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				sysError.NewError(ctx, "UNABLE TO START SERVER WORKER MASTER ", 3, err)
 				return nil
 			}
+
+		}
+
+		return store
+	} else {
+		store := &types.STORE{}
+		decodeStore(rawData, store)
+		// TODO: try to start server on same port and then do further.
+		if store.GetInfo().ROLE == "master" {
+			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store)
 		}
 
 		return store
 	}
 
-	return nil
 }

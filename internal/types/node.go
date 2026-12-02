@@ -12,4 +12,5 @@ type NODE struct {
 	TotalStorage uint64   `json:"totalStorage"`
 	UsedStorage  uint64   `json:"usedStorage"`
 	MetaData     []string `json:"metadata,omitempty"`
+	Status       string   `json:"status"`
 }

@@ -14,6 +14,7 @@ import (
 
 type WorkerMasterControllerInterface interface {
 	SaveMasterInfo(res http.ResponseWriter, req *http.Request)
+	HealthCheck(res http.ResponseWriter, req *http.Request)
 }
 
 type workerController struct {
@@ -80,4 +81,8 @@ func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Req
 	}
 
 	utils.SendSuccess(res, http.StatusCreated, "MASTER INFO SAVED", payload.Node)
+}
+
+func (r *workerController) HealthCheck(res http.ResponseWriter, req *http.Request) {
+	utils.SendSuccess(res, http.StatusOK, "FINE", "")
 }
