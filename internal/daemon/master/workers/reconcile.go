@@ -1,6 +1,7 @@
 package master_worker_com
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,11 +21,7 @@ type ErrorChan struct {
 	Status bool
 }
 
-type reconcileWorkerResponse struct {
-	STATUS bool
-}
-
-func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, errorChn chan ErrorChan) {
+func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, client *http.Client, body []byte, errorChn chan ErrorChan) {
 
 	workerInfoEndpoint := "http://" + net.JoinHostPort(node.IP, strconv.Itoa(node.PORT)) + "/node"
 
@@ -32,7 +29,7 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, error
 
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(childCtx, http.MethodGet, workerInfoEndpoint, nil)
+	req, err := http.NewRequestWithContext(childCtx, http.MethodPost, workerInfoEndpoint, bytes.NewReader(body))
 
 	if err != nil {
 		errChanStruct := ErrorChan{
@@ -44,8 +41,6 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, error
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-
-	var client *http.Client
 
 	res, err := client.Do(req)
 
@@ -59,7 +54,7 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, error
 		return
 	}
 	defer res.Body.Close()
-	var workerResp reconcileWorkerResponse
+	var workerResp types.RESPONSE
 
 	err = json.NewDecoder(res.Body).Decode(&workerResp)
 
@@ -73,11 +68,10 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, error
 		return
 	}
 
-	//TODO: add mechanism to update the store
 	errChanStruct := ErrorChan{
 		Err:    nil,
 		Node:   node,
-		Status: workerResp.STATUS,
+		Status: res.StatusCode == http.StatusCreated && workerResp.Success,
 	}
 	errorChn <- errChanStruct
 }
@@ -98,18 +92,41 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 		return
 	}
 
-	errorChan := make(chan ErrorChan, 10) // idk what number to err channel
-	for _, node := range masterNode.Nodes {
-		go reconcileNode(rootCtx, log, node, errorChan)
-	}
-
-	select {
-
-	case <-rootCtx.Done():
+	if len(masterNode.Nodes) == 0 {
 		return
-	case <-errorChan:
-		return // Temp testing
-
 	}
 
+	// Send the master's current details so workers save its latest port.
+	info := store.GetInfo()
+	masterInfo := types.MASTER_NODE_INFO{
+		ID:           info.ID,
+		NAME:         info.NAME,
+		IP:           info.IP,
+		NETWORK_PORT: info.NETWORK_PORT,
+	}
+	body, err := json.Marshal(masterInfo)
+	if err != nil {
+		sysError.NewError(rootCtx, "UNABLE TO ENCODE MASTER INFO FOR WORKERS", system_error.ErrInvalidData, err)
+		return
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	errorChan := make(chan ErrorChan, len(masterNode.Nodes))
+	for _, node := range masterNode.Nodes {
+		go reconcileNode(rootCtx, log, node, client, body, errorChan)
+	}
+
+	// Wait for every node, not just the first.
+	for range masterNode.Nodes {
+		select {
+		case <-rootCtx.Done():
+			return
+		case result := <-errorChan:
+			up := result.Err == nil && result.Status
+			if err := store.SetNodeStatus(result.Node.ID, up); err != nil {
+				sysError.NewError(rootCtx, "UNABLE TO SAVE NODE STATUS", system_error.ErrInvalidData, err)
+			}
+			log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "up", up, "err", result.Err)
+		}
+	}
 }

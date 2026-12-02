@@ -14,5 +14,6 @@ func WorkerMaster(store *types.STORE, log *slog.Logger, sysError *system_error.S
 	controller := worker_master_controller.MasterController(store, log, sysError, discoverChan)
 
 	router.Post("/master", controller.SaveMasterInfo)
+	router.Post("/node", controller.SaveMasterInfo)
 	return router
 }

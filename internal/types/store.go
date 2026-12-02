@@ -166,6 +166,39 @@ func (s *STORE) AddNodes(node NODE) error {
 	return nil
 }
 
+// SetNodeStatus marks a saved node up (true) or down (false) and saves the store.
+func (s *STORE) SetNodeStatus(id string, up bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+	payload, ok := decoded.(*MASTER_STORE_PAYLOAD)
+	if !ok {
+		return fmt.Errorf("store role %q cannot set node status", s.ROLE)
+	}
+
+	found := false
+	for i := range payload.Nodes {
+		if payload.Nodes[i].ID == id {
+			payload.Nodes[i].Status = up
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("node %q not found", id)
+	}
+
+	if err := s.encodePayload(payload); err != nil {
+		return err
+	}
+
+	return s.save()
+}
+
 func (s *STORE) AddPort(port int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

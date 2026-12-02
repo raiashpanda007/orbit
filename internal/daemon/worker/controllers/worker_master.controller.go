@@ -35,7 +35,6 @@ func MasterController(store *types.STORE, log *slog.Logger, sysError *system_err
 
 // SaveMasterInfo saves the master's info, stops mDNS and replies with this worker's NODE.
 func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Request) {
-	//TODO: Save the master info here as req body contains info regarding that
 	ctx := req.Context()
 
 	var masterInfo types.MASTER_NODE_INFO

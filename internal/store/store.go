@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -30,9 +31,6 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
 	}
 	// NO SAVED STORE
-
-	// TODO: Check that saved nodes are still available or not
-	// TODO: make sure to add logic to try again on the same port .. (when retrieving store infor from the JSON.)
 
 	// FIRST SPIN UP
 	if !flag {
@@ -111,9 +109,37 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		return store
 	} else {
 		store := &types.STORE{}
-		decodeStore(rawData, store)
+		err := decodeStore(rawData, store)
+		if err != nil {
+			sysError.NewError(ctx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
+			return nil
+		}
 		// TODO: try to start server on same port and then do further.
 		if store.GetInfo().ROLE == "master" {
+			wg := &sync.WaitGroup{}
+			router := master_routes.MasterWorkerRouter(store, sysError, log)
+			savedPort := store.GetInfo().NETWORK_PORT
+
+			port, err := utils.StartServerOnPort(ctx, wg, sysError, log, router, savedPort)
+			if errors.Is(err, utils.ErrPortInUse) {
+				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
+				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
+				if port == 0 {
+					return nil
+				}
+			} else if err != nil {
+				sysError.NewError(ctx, "UNABLE TO START MASTER SERVER", system_error.ErrFatal, err)
+				return nil
+			}
+
+			// Save only if the port changed (busy fallback, or no saved port).
+			if port != savedPort {
+				if err := store.AddPort(port); err != nil {
+					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
+					return nil
+				}
+			}
+
 			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store)
 		}
 

@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,11 +17,27 @@ import (
 
 const serverShutdownTimeout = 5 * time.Second
 
+// ErrPortInUse: the asked port is already taken; the caller decides what to do.
+var ErrPortInUse = errors.New("port already in use")
+
 func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router) (port int) {
-	listener, err := net.Listen("tcp", ":0")
+	port, err := StartServerOnPort(ctx, wg, sysError, log, router, 0)
 	if err != nil {
 		sysError.NewError(ctx, "listen on random port", system_error.ErrFatal, err)
 		return 0
+	}
+	return port
+}
+
+// StartServerOnPort serves router on the given port; port 0 picks a random free port.
+// Returns ErrPortInUse if the port is taken, any other listen error as is.
+func StartServerOnPort(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router, port int) (int, error) {
+	listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
+	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return 0, ErrPortInUse
+		}
+		return 0, err
 	}
 	port = listener.Addr().(*net.TCPAddr).Port
 
@@ -50,5 +68,5 @@ func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *sy
 	})
 
 	log.Info("http server listening", "port", port)
-	return port
+	return port, nil
 }
