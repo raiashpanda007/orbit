@@ -3,7 +3,9 @@ package master_controllers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 
 	system_error "github.com/raiashpanda007/orbit/internal/error"
@@ -13,6 +15,7 @@ import (
 
 type MasterWorkerController interface {
 	SaveNode(res http.ResponseWriter, req *http.Request)
+	UpdateNode(res http.ResponseWriter, req *http.Request)
 	PingMaster(res http.ResponseWriter, req *http.Request)
 	GetMasterInfo(res http.ResponseWriter, req *http.Request)
 }
@@ -56,6 +59,44 @@ func (r *master_worker_controller) SaveNode(res http.ResponseWriter, req *http.R
 	utils.SendSuccess(res, http.StatusCreated, "Node saved for master", node.ID)
 	return
 
+}
+
+// UpdateNode replaces a saved node (matched by ID) with the worker's latest details.
+func (r *master_worker_controller) UpdateNode(res http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	var node types.NODE
+	if err := json.NewDecoder(req.Body).Decode(&node); err != nil {
+		r.sysError.NewError(ctx, "INVALID NODE DATA", system_error.ErrInvalidData, err)
+		utils.SendError(res, http.StatusBadRequest, "invalid JSON body", err)
+		return
+	}
+	if node.ID == "" {
+		err := errors.New("node id required")
+		r.sysError.NewError(ctx, "INVALID NODE DATA", system_error.ErrInvalidData, err)
+		utils.SendError(res, http.StatusBadRequest, "node id required", err)
+		return
+	}
+
+	// The worker only knows a placeholder IP, so take it from the connection.
+	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+		node.IP = host
+	}
+	// The worker just reached us, so it is up.
+	node.Status = true
+
+	if err := r.store.UpdateNode(node); err != nil {
+		if errors.Is(err, types.ErrNodeNotFound) {
+			utils.SendError(res, http.StatusNotFound, "node not found", err)
+			return
+		}
+		r.sysError.NewError(ctx, "UNABLE TO UPDATE NODE", system_error.ErrInvalidData, err)
+		utils.SendError(res, http.StatusInternalServerError, "unable to update node", err)
+		return
+	}
+
+	r.log.Info("NODE UPDATED", "id", node.ID, "ip", node.IP, "port", node.PORT)
+	utils.SendSuccess(res, http.StatusOK, "Node updated", node)
 }
 
 func (r *master_worker_controller) PingMaster(res http.ResponseWriter, req *http.Request) {

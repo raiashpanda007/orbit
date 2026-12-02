@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/v2/pkg/namesgenerator"
 	master_routes "github.com/raiashpanda007/orbit/internal/daemon/master/routes"
 	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
+	worker_master_com "github.com/raiashpanda007/orbit/internal/daemon/worker/master"
 	worker_routes "github.com/raiashpanda007/orbit/internal/daemon/worker/routes"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
@@ -141,6 +144,33 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			}
 
 			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store)
+		} else {
+			wg := &sync.WaitGroup{}
+			router := worker_routes.WorkerMaster(store, log, sysError, discoverChan)
+			savedPort := store.GetInfo().NETWORK_PORT
+
+			port, err := utils.StartServerOnPort(ctx, wg, sysError, log, router, savedPort)
+			if errors.Is(err, utils.ErrPortInUse) {
+				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
+				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
+				if port == 0 {
+					return nil
+				}
+			} else if err != nil {
+				sysError.NewError(ctx, "UNABLE TO START WORKER SERVER", system_error.ErrFatal, err)
+				return nil
+			}
+
+			// Save only if the port changed (busy fallback, or no saved port).
+			if port != savedPort {
+				if err := store.AddPort(port); err != nil {
+					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
+					return nil
+				}
+			}
+
+			// Server is up on the final port, so tell the saved master where we are.
+			worker_master_com.RetryWithMaster(ctx, log, *sysError, store, &http.Client{Timeout: 10 * time.Second})
 		}
 
 		return store

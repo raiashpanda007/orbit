@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type MASTER_NODE_INFO struct {
 	NAME         string `json:"name"`
 	IP           string `json:"ip"`
 	NETWORK_PORT int    `json:"port"`
+	STATUS       bool   `json:"status"`
 }
 
 type NODE_STORE_PAYLOAD struct {
@@ -197,6 +199,62 @@ func (s *STORE) SetNodeStatus(id string, up bool) error {
 	}
 
 	return s.save()
+}
+
+// SetMasterStatus marks the worker's saved master up (true) or down (false) and saves the store.
+func (s *STORE) SetMasterStatus(up bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+	payload, ok := decoded.(*NODE_STORE_PAYLOAD)
+	if !ok {
+		return fmt.Errorf("store role %q cannot set master status", s.ROLE)
+	}
+	if payload.MasterInfo.ID == "" {
+		return errors.New("no saved master")
+	}
+
+	payload.MasterInfo.STATUS = up
+
+	if err := s.encodePayload(payload); err != nil {
+		return err
+	}
+
+	return s.save()
+}
+
+// ErrNodeNotFound: no saved node has the given ID.
+var ErrNodeNotFound = errors.New("node not found")
+
+// UpdateNode replaces the saved node with the same ID and saves the store.
+func (s *STORE) UpdateNode(node NODE) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+	payload, ok := decoded.(*MASTER_STORE_PAYLOAD)
+	if !ok {
+		return fmt.Errorf("store role %q cannot update nodes", s.ROLE)
+	}
+
+	for i := range payload.Nodes {
+		if payload.Nodes[i].ID == node.ID {
+			payload.Nodes[i] = node
+			if err := s.encodePayload(payload); err != nil {
+				return err
+			}
+			return s.save()
+		}
+	}
+
+	return fmt.Errorf("%w: %q", ErrNodeNotFound, node.ID)
 }
 
 func (s *STORE) AddPort(port int) error {

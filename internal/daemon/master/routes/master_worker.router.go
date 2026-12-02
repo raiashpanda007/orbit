@@ -14,6 +14,7 @@ func MasterWorkerRouter(store *types.STORE, sysError *system_error.SystemError, 
 	router := chi.NewRouter()
 
 	router.Post("/node", ctrl.SaveNode)
+	router.Put("/node", ctrl.UpdateNode)
 	router.Get("/health-check", ctrl.PingMaster)
 	router.Get("/master", ctrl.GetMasterInfo)
 
