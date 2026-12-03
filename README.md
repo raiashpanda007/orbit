@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. The master process only serves on a first start, the worker does not start its work, and discovery is not wired in. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, and find each other again after a restart. There are no CLI commands, no ongoing health checks and no workloads yet. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -35,7 +35,10 @@ Every machine runs the Orbit daemon (`orbitd`) in one of two roles.
 
 Users interact with their local daemon through the `orbit` CLI. The daemon does the long-running work: discovery, networking, node management and the other background services.
 
-Today the CLI only prints help. `orbitd master` brings up a store and an HTTP server on the first start. `orbitd worker` accepts the role and then waits. It does not register or store anything yet.
+Today the CLI only prints help. The daemons do the rest:
+- `orbitd worker` advertises itself over mDNS.
+- `orbitd master` finds it and pairs with it.
+- After a restart, each side reloads its saved store, serves on its saved port (or a new one if that port is taken) and tells the other side where it is now.
 
 ## Architecture
 
@@ -46,13 +49,15 @@ flowchart LR
     subgraph local["This machine"]
         cli -- "not connected yet" --> daemon["orbitd"]
         daemon --> store[("~/.orbit/role.json")]
-        daemon --> http["HTTP :random"]
+        daemon --> http["HTTP on saved or random port"]
     end
 
     subgraph lan["Local network"]
         master["orbitd master"]
         w1["orbitd worker"]
-        master -. "mDNS helpers exist, not called" .-> w1
+        w1 -- "mDNS advertise _orbit._tcp" --> master
+        master -- "HTTP: pair, reconcile" --> w1
+        w1 -- "HTTP: PUT /node after restart" --> master
     end
 
     daemon -. "is one of" .-> lan
@@ -66,17 +71,21 @@ flowchart TB
     orbitd["cmd/orbitd"] --> logger["internal/logger"]
     orbitd --> err["internal/error"]
     orbitd --> master["internal/daemon/master"]
+    orbitd --> worker["internal/daemon/worker"]
     cli --> logger
     master --> store["internal/store"]
-    master --> http["routes and controllers"]
-    http --> utils["internal/utils"]
+    worker --> store
+    store --> routes["master and worker routes + controllers"]
+    store --> reconcile["master/workers and worker/master reconcile"]
+    routes --> utils["internal/utils"]
     store --> types["internal/types"]
-    mdns["master/mdns and worker/mdns"] -.->|"not called from startup"| master
+    master --> mdnsB["master/mdns: browse"]
+    worker --> mdnsR["worker/mdns: register"]
 ```
 
 ## Status
 
-Checked against the tree on 28 Nov 2026. "Partial" means the code is in the repo and does not yet meet the behavior described.
+Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo and does not yet meet the behavior described.
 
 | Area | Status |
 |---|---|
@@ -84,49 +93,90 @@ Checked against the tree on 28 Nov 2026. "Partial" means the code is in the repo
 | CLI root command (Cobra) with `--log-level`, `--log-output`, `--log-file` | ✅ Implemented |
 | Daemon error handling (warn and continue, or fatal shutdown with exit 1) | ✅ Implemented |
 | `orbitd` process: root context, logger, SIGINT/SIGTERM, `master` or `worker` argument | ✅ Implemented |
-| JSON store file (`~/.orbit/master.json` or `worker.json`), UUID, random name, mutex, save on mutation | 🟡 Partial |
-| Master HTTP server on a random port, with shutdown | 🟡 Partial |
-| Master routes: `POST /node`, `GET /health-check`, `GET /master` | 🟡 Partial |
-| mDNS browse and register for `_orbit._tcp` | 🟡 Partial |
-| Reload of an existing store on the next start | 🛠 Not built |
-| Worker startup (store, advertise, find the master) | 🛠 Not built |
+| JSON store file (`~/.orbit/master.json` or `worker.json`), UUID, random name, mutex, save on mutation | ✅ Implemented |
+| Store reload on restart (same identity, saved port, random-port fallback if the port is taken) | ✅ Implemented (master and worker) |
+| mDNS: worker advertises `_orbit._tcp`; master browses for it | 🟡 Partial (master browses for only 10 s after start; Go mDNS stalls on macOS) |
+| Pairing: master sends its info to the worker, worker replies with its node, master saves it | ✅ Implemented |
+| Reconcile after a master restart (master pushes its new details to every saved worker, marks each up/down) | ✅ Implemented |
+| Reconcile after a worker restart (worker sends its node to the saved master, marks the master up/down) | ✅ Implemented |
+| Ongoing health checks / heartbeats | 🛠 Not built (status only changes on a restart or pairing) |
 | CLI ↔ daemon communication and node commands | 🛠 Not built |
-| Worker heartbeats and failure detection | 🛠 Not built |
-| Resource reporting (CPU, memory, disk) | 🛠 Not built |
+| Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
 | Tests and CI | 🛠 Not built |
 
-### What a first `orbitd master` actually does
+### How it works today
 
-1. Opens the slog logger to the console and to the orbitd log file.
-2. Starts the fatal-error loop. Error code 3 cancels the process. Codes 1 and 2 are logged and ignored.
-3. If `~/.orbit/master.json` is missing or empty, creates it, mints a UUID, picks a random name, and starts an HTTP server on port `:0`.
-4. The listen port is written back onto the store.
-5. The process then waits for SIGINT, SIGTERM, or a fatal error.
+**First start (no store file)**
+1. `orbitd` opens the logger and starts the error loop. Code 3 shuts the daemon down; codes 1 and 2 are logged and ignored.
+2. `InitStore` creates `~/.orbit/<role>.json` with a new UUID and a random name, starts the role's HTTP server on a random port, and saves the port.
+   - A worker also saves its own node: placeholder IP `127.0.0.1`, 1 CPU, 1 GiB memory, 1 GiB storage, and an empty master entry.
+3. **Master:** browses mDNS for `_orbit._tcp` for 10 seconds.
+   **Worker:** advertises `_orbit._tcp` on its port until a master contacts it.
 
-Routes on that server, with no path prefix:
+**Pairing (mDNS handshake)**
+1. The master finds the worker over mDNS and calls `POST /master` on it with its own id, name and port.
+2. The worker saves the master's info, using the IP the request came from, and marks the master up. It stops advertising and replies `201` with its node.
+3. The master saves that node with the IP and port it reached the worker on.
+   - A freshly paired node is saved with `status: false`. It turns `true` on the next reconcile.
+
+**Master restart**
+1. It reloads `master.json` and serves on the saved port. If that port is taken, it logs `SAVED PORT IN USE, MOVING TO RANDOM PORT`, moves to a random port and saves it.
+2. It calls `POST /node` on every saved worker with its current id, name and port, so workers learn its new port. Workers are contacted in parallel with a 10 s timeout each.
+3. Each node is saved as `status: true` (replied `201`) or `false` (no answer). A worker that doesn't answer never stops the master.
+4. Then it browses mDNS for 10 seconds, as on a first start.
+
+**Worker restart**
+1. It reloads `worker.json` and serves on the saved port, with the same random-port fallback.
+2. If it has a saved master, it calls `PUT /node` on the master with its node and current port.
+   - If the master doesn't know the node (`404`), it falls back to `POST /node`.
+   - It saves the master as up or down depending on whether the master answered.
+   - A master that's down is only a warning; the worker keeps running.
+3. It advertises over mDNS again.
+
+### HTTP routes
+
+Both servers listen on all interfaces, with no path prefix. Responses use one shape: `{ "success", "message", "data", "error" }`.
+
+**Master**
 
 | Method | Path | Behavior |
 |---|---|---|
-| `POST` | `/node` | Decodes a node JSON body, appends it to the master payload, and writes the file. |
-| `GET` | `/health-check` | Returns success. This is process liveness, not a worker heartbeat. |
-| `GET` | `/master` | Returns id, role, name, ip, and port. The node list is left off. |
+| `POST` | `/node` | Saves a node (appends it to the node list). `201`. |
+| `PUT` | `/node` | Replaces the saved node with the same `id`. The IP comes from the request, and `status` is set to `true`. `200`; `404` for an unknown id; `400` for a bad body or missing id. |
+| `GET` | `/health-check` | Returns success. Process liveness only. |
+| `GET` | `/master` | Returns id, role, name, ip and port. The node list is left off. |
 
-Node JSON fields are `id`, `name`, `ip`, `port`, `cpu`, `memory`, `storage`, and optional `metadata`. Nothing fills `cpu`, `memory`, or `storage`.
+**Worker**
 
-### What is in the tree and not running
+| Method | Path | Behavior |
+|---|---|---|
+| `POST` | `/master` | Pairing. Saves the master's info, marks the master up, stops mDNS, and replies `201` with this worker's node. |
+| `POST` | `/node` | Reconcile from a restarted master. Same handler as `/master`. |
 
-- `internal/daemon/master/mdns.Discover` browses `_orbit._tcp` on `local.` for 10 seconds and logs each instance. It does not update the registry, and `master.Start` does not call it.
-- `internal/daemon/worker/mdns.RegisterNode` would advertise the same service. Nothing calls it. The TXT record is empty.
-- `STORE.AddMasterInfoForWorker` can save the master's id, name, ip, and port on a worker store. Nothing calls it.
-- `orbitd worker` logs the role and waits. It does not create `~/.orbit/worker.json`.
+### Store payloads
+
+The store file holds the daemon's `id`, `role`, `name`, `ip` and `networkPort`, plus a JSON `payload`:
+
+| Role | Payload |
+|---|---|
+| Master | `{ "nodes": [ node, ... ] }` |
+| Worker | `{ "node": node, "MasterInfo": { "id", "name", "ip", "port", "status" } }` |
+
+Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `usedMemory`, `totalStorage`, `usedStorage`, optional `metadata`, and `status` (`true` = up).
 
 ### Known holes
 
-- A **second** `orbitd master` sees a non-empty store file and returns without loading it and without listening. The process stays up and serves nothing.
+- **Discovery is a single 10 s window** after the master starts. A worker that starts later isn't found until the master restarts.
+- **mDNS on macOS:** Go's `grandcat/zeroconf` stalls on macOS (see `dev/NOTES.md` #4). Run Orbit in the Linux container for now.
+- **No ongoing health checks:** node and master status only change on pairing or a restart.
+- **Duplicates are possible:** `POST /node` and mDNS pairing append without checking the id, so a worker discovered twice is saved twice.
+- **Stale address:** if both the master and a worker move ports while the other is down, neither can reach the other.
+- **No single-instance lock:** a second daemon of the same role on the same machine moves to a random port and shares the same store file.
+- **The master's own IP is never saved.** Workers fill it in from the address the request came from.
+- After a worker moves port, its own `node.port` in `worker.json` keeps the old value. The master gets the right port anyway.
 - `save()` writes the JSON file in place. It is not an atomic replace.
-- The node's IP is never set.
-- `master.Start` does not wait on the HTTP server's `WaitGroup`, so process exit can race server shutdown.
+- `orbitd` does not wait on the HTTP server's `WaitGroup`, so process exit can race server shutdown.
 - There are no tests.
 
 ## Technology stack
@@ -139,8 +189,8 @@ Node JSON fields are `id`, `name`, `ip`, `port`, `cpu`, `memory`, `storage`, and
 | HTTP routing | [`go-chi/chi/v5`](https://github.com/go-chi/chi) | ✅ In use |
 | Node identity | [`google/uuid`](https://github.com/google/uuid) | ✅ In use |
 | Random node name | [`moby` namesgenerator](https://github.com/moby/moby) | ✅ In use |
-| LAN discovery | [`grandcat/zeroconf`](https://github.com/grandcat/zeroconf) | 🟡 Compiled in, not called from startup |
-| Persistence | JSON files under `~/.orbit` (no database) | 🟡 In use on first master start |
+| LAN discovery | [`grandcat/zeroconf`](https://github.com/grandcat/zeroconf) | ✅ In use (stalls on macOS) |
+| Persistence | JSON files under `~/.orbit` (no database) | ✅ In use |
 
 The standard library is preferred wherever it is sufficient.
 
@@ -155,12 +205,21 @@ orbit/
 │   ├── cli/                   # Cobra root command and log flags
 │   ├── logger/                # Shared slog logger and default log paths
 │   ├── error/                 # Daemon error codes and fatal shutdown
-│   ├── store/                 # ~/.orbit/<role>.json read and STORE init
-│   ├── types/                 # Node, store, and HTTP response types
-│   ├── utils/                 # Random-port HTTP server and JSON responses
+│   ├── store/                 # InitStore: first start and reload of ~/.orbit/<role>.json
+│   ├── types/                 # Node, store (payloads, update helpers) and HTTP response types
+│   ├── utils/                 # HTTP server on a given/random port, JSON responses
 │   └── daemon/
-│       ├── master/            # master.Start, HTTP routes, mDNS browse
-│       └── worker/mdns/       # mDNS register (not called yet)
+│       ├── master/
+│       │   ├── controllers/   # /node (POST, PUT), /health-check, /master
+│       │   ├── routes/
+│       │   ├── mdns/          # 10 s mDNS browse → pair with each worker
+│       │   └── workers/       # Pairing client and reconcile after a master restart
+│       └── worker/
+│           ├── controllers/   # /master and /node: save master info
+│           ├── routes/
+│           ├── mdns/          # mDNS advertise until a master is found
+│           └── master/        # Reconcile with the master after a worker restart
+├── dev/                       # Notes and todo
 ├── Dockerfile          # Linux Go workspace image
 ├── docker-compose.yml  # Mounts this repo into that workspace
 ├── go.mod
@@ -174,7 +233,7 @@ orbit/
 - **Docker** (Compose v2) for the Linux workspace below, **or**
 - Go **1.27.3** or newer on the host (see `go.mod`) if you build natively
 
-Orbit uses Linux features (namespaces, cgroups, mDNS). On macOS or Windows, use the container so you are compiling and running on Linux while still editing files on the host.
+Orbit uses Linux features (namespaces, cgroups, mDNS). On macOS or Windows, use the container so you are compiling and running on Linux while still editing files on the host. This matters for discovery: mDNS stalls on macOS.
 
 ### Linux development container
 
@@ -245,9 +304,25 @@ The role argument is required:
 ./bin/orbitd worker
 ```
 
-On a first master start, watch the log for `http server listening` and the chosen port. A later start does not listen until store reload exists. The worker accepts the role and waits.
+Start the worker first, or within 10 seconds of the master, so the master's discovery window sees it. Log lines to look for:
+
+| Log | Meaning |
+|---|---|
+| `http server listening` | The server is up; shows the port |
+| `DISCOVERED NODE` / `WORKER SAVED` | Master found and paired with a worker |
+| `MASTER INFO SAVED` | Worker received the master's details |
+| `NODE RECONCILED ... up=true/false` | Master restart: result per saved worker |
+| `MASTER RECONCILED` / `MASTER DID NOT ANSWER` | Worker restart: result with the saved master |
+| `SAVED PORT IN USE, MOVING TO RANDOM PORT` | Saved port was taken; a new one is saved |
 
 Stop either process with `Ctrl+C` or `kill <pid>` (SIGINT/SIGTERM). It logs the shutdown and exits. A fatal daemon error exits 1.
+
+**Master and worker in one container:** both use `~/.orbit`, so give each its own `HOME`:
+
+```sh
+HOME=/tmp/orbit-master ./bin/orbitd master &
+HOME=/tmp/orbit-worker ./bin/orbitd worker &
+```
 
 ### Store files
 
@@ -256,7 +331,7 @@ Stop either process with `Ctrl+C` or `kill <pid>` (SIGINT/SIGTERM). It logs the 
 | Master | `~/.orbit/master.json` |
 | Worker | `~/.orbit/worker.json` |
 
-The directory is created as `0700`. The first empty file is created as `0600`. Later saves use `0644`.
+The directory is created as `0700`. The first empty file is created as `0600`. Later saves use `0644`. Delete a file to make that role start fresh with a new identity. A worker that's reset this way has to pair again.
 
 ### Log files
 
@@ -289,12 +364,12 @@ go test ./...
 ## Roadmap
 
 1. **Foundation**: repository layout, shared logger, CLI root, daemon entry, fatal-error shutdown. *(done)*
-2. **Daemon core**: finish the JSON store so a restart loads the same identity and still serves; make writes atomic; set the node IP. *(in progress — this is the next slice)*
-3. **Master API**: keep `POST /node`, `GET /health-check`, and `GET /master`, and have a worker call them. *(routes exist; only a fresh master serves them)*
-4. **Discovery**: call the mDNS browse and register paths from startup, persist peers, and detect leave. *(helpers exist; not called)*
-5. **CLI ↔ daemon**: local communication between the CLI and the daemon on the same machine, plus the first real commands (for example status).
-6. **Membership**: worker registration with the master, heartbeats, and health tracking.
-7. **Node management**: CLI commands to list, inspect, and manage nodes.
+2. **Daemon core**: a JSON store that reloads the same identity and serves on its saved port after a restart. *(done; atomic writes still open)*
+3. **Discovery and pairing**: worker advertises over mDNS, master finds and pairs with it. *(done; single 10 s browse window, stalls on macOS)*
+4. **Restart reconcile**: master and worker each tell the other their new address after a restart. *(done)*
+5. **Health**: periodic pings from the master to workers (and worker to master), up/down tracking, re-advertising when the master is lost. *(next)*
+6. **CLI ↔ daemon**: a local-only server in each daemon, plus the first real commands (for example `orbit status`, `orbit nodes`). *(next)*
+7. **Node management**: CLI commands to list, inspect, and manage nodes; real resource reporting.
 8. **Workloads**: scheduling work onto workers.
 
 The order and scope may change as the project evolves.

@@ -32,6 +32,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 	rawData, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
+		return nil
 	}
 	// NO SAVED STORE
 
