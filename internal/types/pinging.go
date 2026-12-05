@@ -18,14 +18,7 @@ type PingChannelType struct {
 }
 
 func (r *PingChannelType) AddMessageInPingChannel(chn chan PingChannelType) {
-	pingChan := PingChannelType{
-		IP:        r.IP,
-		ROLE:      r.ROLE,
-		NAME:      r.NAME,
-		OPERATION: r.OPERATION,
-		PORT:      r.PORT,
-	}
-	chn <- pingChan
+	chn <- *r
 }
 
 type OutputPingChannel struct {

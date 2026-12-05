@@ -21,7 +21,7 @@ type ErrorChan struct {
 	Status bool
 }
 
-func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, client *http.Client, body []byte, errorChn chan ErrorChan) {
+func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, client *http.Client, body []byte, errorChn chan ErrorChan, inputMsgChan chan types.PingChannelType) {
 
 	workerInfoEndpoint := "http://" + net.JoinHostPort(node.IP, strconv.Itoa(node.PORT)) + "/node"
 
@@ -74,9 +74,19 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, clien
 		Status: res.StatusCode == http.StatusCreated && workerResp.Success,
 	}
 	errorChn <- errChanStruct
+
+	pingInputStruct := types.PingChannelType{
+		ID:        node.ID,
+		IP:        node.ID,
+		NAME:      node.NAME,
+		ROLE:      "worker",
+		PORT:      node.PORT,
+		OPERATION: types.CREATE,
+	}
+	inputMsgChan <- pingInputStruct
 }
 
-func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system_error.SystemError, store *types.STORE) {
+func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system_error.SystemError, store *types.STORE, inputPingChan chan types.PingChannelType) {
 	if store.GetInfo().ROLE != "master" {
 		sysError.NewError(rootCtx, "WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER", 3, errors.New("WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER"))
 		return
@@ -113,7 +123,7 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 	client := &http.Client{Timeout: 10 * time.Second}
 	errorChan := make(chan ErrorChan, len(masterNode.Nodes))
 	for _, node := range masterNode.Nodes {
-		go reconcileNode(rootCtx, log, node, client, body, errorChan)
+		go reconcileNode(rootCtx, log, node, client, body, errorChan, inputPingChan)
 	}
 
 	// Wait for every node, not just the first.
@@ -126,6 +136,7 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 			if err := store.SetNodeStatus(result.Node.ID, up); err != nil {
 				sysError.NewError(rootCtx, "UNABLE TO SAVE NODE STATUS", system_error.ErrInvalidData, err)
 			}
+
 			log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "up", up, "err", result.Err)
 		}
 	}

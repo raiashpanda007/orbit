@@ -24,11 +24,10 @@ import (
 // discoverChan is for the worker's POST /master handler; master passes nil.
 
 func decodeStore(rawBytes []byte, store *types.STORE) error {
-	err := json.Unmarshal(rawBytes, store)
-
+	err := json.Unmarshal(rawBytes, &store.STORE_INFO)
 	return err
 }
-func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool) *types.STORE {
+func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) *types.STORE {
 	rawData, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
@@ -45,6 +44,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				ROLE: role,
 				NAME: namesgenerator.GetRandomName(0),
 			},
+			PINGING_CHANNEL: pingInputMsgChan,
 		}
 		// Create a new store
 		if role == "master" {
@@ -112,7 +112,9 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 
 		return store
 	} else {
-		store := &types.STORE{}
+		store := &types.STORE{
+			PINGING_CHANNEL: pingInputMsgChan,
+		}
 		err := decodeStore(rawData, store)
 		if err != nil {
 			sysError.NewError(ctx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
@@ -144,7 +146,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				}
 			}
 
-			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store)
+			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store, pingInputMsgChan)
 		} else {
 			wg := &sync.WaitGroup{}
 			router := worker_routes.WorkerMaster(store, log, sysError, discoverChan)
@@ -171,7 +173,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			}
 
 			// Server is up on the final port, so tell the saved master where we are.
-			worker_master_com.RetryWithMaster(ctx, log, *sysError, store, &http.Client{Timeout: 10 * time.Second})
+			worker_master_com.RetryWithMaster(ctx, log, *sysError, store, &http.Client{Timeout: 10 * time.Second}, pingInputMsgChan)
 		}
 
 		return store

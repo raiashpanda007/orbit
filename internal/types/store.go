@@ -26,7 +26,7 @@ type STORE_INFO struct {
 type STORE struct {
 	STORE_INFO
 	mu              sync.RWMutex
-	PINGING_CHANNEL chan PingChannelType `json:"-"`
+	PINGING_CHANNEL chan PingChannelType
 }
 
 type MASTER_STORE_PAYLOAD struct {
@@ -54,7 +54,7 @@ func (s *STORE) save() error {
 	dir := filepath.Join(home, storeDIRName)
 	path := filepath.Join(dir, strings.ToLower(s.ROLE)+".json")
 
-	storeByte, err := json.Marshal(s)
+	storeByte, err := json.Marshal(s.STORE_INFO)
 
 	if err != nil {
 		return err

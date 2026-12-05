@@ -45,7 +45,7 @@ func sendNode(ctx context.Context, client *http.Client, method, endpoint string,
 
 // RetryWithMaster sends this worker's latest NODE to the saved master (PUT /node).
 // If the master no longer has it (404), it adds it again (POST /node).
-func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_error.SystemError, store *types.STORE, client *http.Client) {
+func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_error.SystemError, store *types.STORE, client *http.Client, pingInputMsgChan chan types.PingChannelType) {
 	if store.GetInfo().ROLE != "worker" {
 		sysErr.NewError(rootCtx, "MASTER CAN'T RETRY ON  IT SELF", 3, errors.New("MASTER CAN'T RETRY ON  IT SELF"))
 		return
@@ -103,4 +103,14 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 	}
 
 	log.Info("MASTER RECONCILED", "masterId", masterInfo.ID, "ip", masterInfo.IP, "port", masterInfo.NETWORK_PORT, "nodePort", node.PORT)
+
+	pingInputMsg := types.PingChannelType{
+		IP:        node.IP,
+		ID:        node.ID,
+		NAME:      node.NAME,
+		ROLE:      "master",
+		PORT:      node.PORT,
+		OPERATION: types.CREATE,
+	}
+	pingInputMsgChan <- pingInputMsg
 }

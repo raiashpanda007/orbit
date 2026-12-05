@@ -8,12 +8,14 @@ import (
 	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/store"
+	"github.com/raiashpanda007/orbit/internal/types"
 )
 
 // TODO: We have to add mechanism to ping workers continuously
 
 func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger) {
-	chan masterStore := store.InitStore(rootCtx, "master", log, sysError, nil)
+	inputMsgChan := make(chan types.PingChannelType, 10)
+	masterStore := store.InitStore(rootCtx, "master", log, sysError, nil, inputMsgChan)
 	if masterStore == nil {
 		return
 	}
