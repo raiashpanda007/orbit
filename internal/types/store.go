@@ -25,7 +25,8 @@ type STORE_INFO struct {
 // STORE is the shared store; mu guards the embedded STORE_INFO.
 type STORE struct {
 	STORE_INFO
-	mu sync.RWMutex
+	mu              sync.RWMutex
+	PINGING_CHANNEL chan PingChannelType `json:"-"`
 }
 
 type MASTER_STORE_PAYLOAD struct {
@@ -164,7 +165,17 @@ func (s *STORE) AddNodes(node NODE) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	// TODO: Create a channel and jo a side function ko call jo health check krega
+	pingChan := PingChannelType{
+		NAME:      node.NAME,
+		IP:        node.IP,
+		PORT:      node.PORT,
+		OPERATION: CREATE,
+		ROLE:      "worker",
+		ID:        node.ID,
+	}
+
+	pingChan.AddMessageInPingChannel(s.PINGING_CHANNEL)
+
 	return nil
 }
 
@@ -293,6 +304,15 @@ func (s *STORE) AddMasterInfoForWorker(masterInfo MASTER_NODE_INFO) error {
 	if err := s.save(); err != nil {
 		return err
 	}
+
+	pingChanStruct := PingChannelType{
+		IP:        masterInfo.IP,
+		ID:        masterInfo.ID,
+		NAME:      masterInfo.NAME,
+		PORT:      masterInfo.NETWORK_PORT,
+		OPERATION: CREATE,
+	}
+	pingChanStruct.AddMessageInPingChannel(s.PINGING_CHANNEL)
 
 	return nil
 }

@@ -10,8 +10,10 @@ import (
 	"github.com/raiashpanda007/orbit/internal/store"
 )
 
+// TODO: We have to add mechanism to ping workers continuously
+
 func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger) {
-	masterStore := store.InitStore(rootCtx, "master", log, sysError, nil)
+	chan masterStore := store.InitStore(rootCtx, "master", log, sysError, nil)
 	if masterStore == nil {
 		return
 	}
