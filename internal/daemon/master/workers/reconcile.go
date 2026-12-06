@@ -77,7 +77,7 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, clien
 
 	pingInputStruct := types.PingChannelType{
 		ID:        node.ID,
-		IP:        node.ID,
+		IP:        node.IP,
 		NAME:      node.NAME,
 		ROLE:      "worker",
 		PORT:      node.PORT,

@@ -54,7 +54,7 @@ func (r *master_worker_controller) SaveNode(res http.ResponseWriter, req *http.R
 		return
 	}
 
-	r.log.Info("NODE WITH NODE ID :: ", node.ID, "CREATED")
+	r.log.Info("NODE CREATED", "id", node.ID)
 
 	utils.SendSuccess(res, http.StatusCreated, "Node saved for master", node.ID)
 	return

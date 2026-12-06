@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -99,6 +100,17 @@ func (r *workerManager) AddNode(ip string, port int) {
 	// Worker reports 127.0.0.1; use the address we reached it on.
 	node.IP = ip
 	node.PORT = port
+
+	// Known ID: update the saved node. Unknown ID: add it below.
+	err = r.store.UpdateNode(node)
+	if err == nil {
+		r.log.Info("WORKER UPDATED", "id", node.ID, "name", node.NAME, "ip", node.IP, "port", node.PORT)
+		return
+	}
+	if !errors.Is(err, types.ErrNodeNotFound) {
+		r.sysError.NewError(r.ctx, "UNABLE TO UPDATE WORKER", system_error.ErrInvalidData, err)
+		return
+	}
 
 	if err := r.store.AddNodes(node); err != nil {
 		r.sysError.NewError(r.ctx, "UNABLE TO SAVE WORKER", system_error.ErrInvalidData, err)

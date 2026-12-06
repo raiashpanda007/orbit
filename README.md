@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, and find each other again after a restart. There are no CLI commands, no ongoing health checks and no workloads yet. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Ping results aren't saved yet, and there are no CLI commands and no workloads yet. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -39,6 +39,7 @@ Today the CLI only prints help. The daemons do the rest:
 - `orbitd worker` advertises itself over mDNS.
 - `orbitd master` finds it and pairs with it.
 - After a restart, each side reloads its saved store, serves on its saved port (or a new one if that port is taken) and tells the other side where it is now.
+- Once paired, each side pings the other every 5 seconds.
 
 ## Architecture
 
@@ -58,6 +59,8 @@ flowchart LR
         w1 -- "mDNS advertise _orbit._tcp" --> master
         master -- "HTTP: pair, reconcile" --> w1
         w1 -- "HTTP: PUT /node after restart" --> master
+        master -- "GET /worker/ping every 5s" --> w1
+        w1 -- "GET /master/ping every 5s" --> master
     end
 
     daemon -. "is one of" .-> lan
@@ -81,6 +84,9 @@ flowchart TB
     store --> types["internal/types"]
     master --> mdnsB["master/mdns: browse"]
     worker --> mdnsR["worker/mdns: register"]
+    master --> ping["utils: ping loop"]
+    worker --> ping
+    store -- "ping channel: CREATE / UPDATE" --> ping
 ```
 
 ## Status
@@ -95,11 +101,11 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | `orbitd` process: root context, logger, SIGINT/SIGTERM, `master` or `worker` argument | ✅ Implemented |
 | JSON store file (`~/.orbit/master.json` or `worker.json`), UUID, random name, mutex, save on mutation | ✅ Implemented |
 | Store reload on restart (same identity, saved port, random-port fallback if the port is taken) | ✅ Implemented (master and worker) |
-| mDNS: worker advertises `_orbit._tcp`; master browses for it | 🟡 Partial (master browses for only 10 s after start; Go mDNS stalls on macOS) |
-| Pairing: master sends its info to the worker, worker replies with its node, master saves it | ✅ Implemented |
+| mDNS: worker advertises `_orbit._tcp`; master browses for it | 🟡 Partial (master browses for 10 s on its first start only, not on a restart; Go mDNS stalls on macOS) |
+| Pairing: master sends its info to the worker, worker replies with its node, master saves it (a known id is updated, a new id is added) | ✅ Implemented |
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each up/down) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master up/down) | ✅ Implemented |
-| Ongoing health checks / heartbeats | 🛠 Not built (status only changes on a restart or pairing) |
+| Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; results aren't saved to the store yet; a removed node isn't un-pinged) |
 | CLI ↔ daemon communication and node commands | 🛠 Not built |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
@@ -111,28 +117,85 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 1. `orbitd` opens the logger and starts the error loop. Code 3 shuts the daemon down; codes 1 and 2 are logged and ignored.
 2. `InitStore` creates `~/.orbit/<role>.json` with a new UUID and a random name, starts the role's HTTP server on a random port, and saves the port.
    - A worker also saves its own node: placeholder IP `127.0.0.1`, 1 CPU, 1 GiB memory, 1 GiB storage, and an empty master entry.
-3. **Master:** browses mDNS for `_orbit._tcp` for 10 seconds.
+3. Both roles start their ping loop (see [Health pings](#health-pings)).
+4. **Master:** browses mDNS for `_orbit._tcp` for 10 seconds. This happens on a first start only.
    **Worker:** advertises `_orbit._tcp` on its port until a master contacts it.
 
 **Pairing (mDNS handshake)**
 1. The master finds the worker over mDNS and calls `POST /master` on it with its own id, name and port.
-2. The worker saves the master's info, using the IP the request came from, and marks the master up. It stops advertising and replies `201` with its node.
-3. The master saves that node with the IP and port it reached the worker on.
+2. The worker saves the master's info, using the IP the request came from, and marks the master up. It stops advertising and replies `201` with its node. It starts pinging the master.
+3. The master takes the IP and port it reached the worker on, and checks the node's id:
+   - **Known id:** it updates the saved node (`UpdateNode`), and the ping loop moves that worker's pinger to the new address.
+   - **New id:** it adds the node (`AddNodes`) and starts pinging it.
    - A freshly paired node is saved with `status: false`. It turns `true` on the next reconcile.
+
+```mermaid
+sequenceDiagram
+  participant M as master (Discover)
+  participant W as worker
+  participant S as master store
+  participant P as master ping loop
+  W-->>M: mDNS _orbit._tcp (ip, port)
+  M->>W: POST /master {id, name, port}
+  W-->>M: 201 {node}
+  M->>S: UpdateNode(node)
+  alt id already saved
+    S-->>P: UPDATE (new ip/port)
+  else ErrNodeNotFound
+    M->>S: AddNodes(node)
+    S-->>P: CREATE
+  end
+```
 
 **Master restart**
 1. It reloads `master.json` and serves on the saved port. If that port is taken, it logs `SAVED PORT IN USE, MOVING TO RANDOM PORT`, moves to a random port and saves it.
 2. It calls `POST /node` on every saved worker with its current id, name and port, so workers learn its new port. Workers are contacted in parallel with a 10 s timeout each.
 3. Each node is saved as `status: true` (replied `201`) or `false` (no answer). A worker that doesn't answer never stops the master.
-4. Then it browses mDNS for 10 seconds, as on a first start.
+4. Each worker that answered is handed to the ping loop.
+5. **No mDNS discovery on a restart.** If the master and a worker both restarted on new ports, they won't find each other until discovery is run again (a "find devices" command is planned).
 
 **Worker restart**
 1. It reloads `worker.json` and serves on the saved port, with the same random-port fallback.
-2. If it has a saved master, it calls `PUT /node` on the master with its node and current port.
+2. If it has a saved master, it hands the master to its ping loop first, so the master is pinged even if it's down right now.
+3. It calls `PUT /node` on the master with its node and current port.
+   - The master updates the node, and its ping loop moves that worker's pinger to the new port.
    - If the master doesn't know the node (`404`), it falls back to `POST /node`.
    - It saves the master as up or down depending on whether the master answered.
    - A master that's down is only a warning; the worker keeps running.
-3. It advertises over mDNS again.
+4. It advertises over mDNS again. A restarted master doesn't browse, so this only matters for a master on its first start.
+
+### Health pings
+
+Each daemon runs one ping loop (`utils.ProcessPingMessages`), started before its store loads.
+
+1. The store and the reconcile code send `CREATE` or `UPDATE` messages on the ping channel:
+   - **Master:** `AddNodes` (`CREATE`), `UpdateNode` (`UPDATE`), and the restart reconcile (`CREATE` per worker that answered).
+   - **Worker:** saving the master's info on `POST /master` or `POST /node` (`CREATE`), and the restart reconcile (`CREATE`).
+2. The loop keeps **one pinger per id**:
+   - **New id:** starts a pinger (`PING STARTED`).
+   - **Known id, same address:** nothing changes (`PING UNCHANGED`).
+   - **Known id, new address:** updates the address under a mutex (`PING UPDATED`). The pinger uses it from its next tick.
+   - **`DELETE`:** not handled yet (logged and ignored).
+3. Each pinger calls `GET /worker/ping` (master → worker) or `GET /master/ping` (worker → master) every 5 seconds, with a 2 s timeout, and logs `PING OK` on `200`.
+4. A device that fails 2 pings is reported down on the output channel. Nothing reads that channel yet, so the store's `status` doesn't change.
+
+```mermaid
+sequenceDiagram
+  participant S as store / reconcile
+  participant L as ProcessPingMessages
+  participant P as pinger (one per id)
+  participant D as other daemon
+  S->>L: CREATE {id, ip, port}
+  L->>P: start
+  loop every 5s
+    P->>D: GET /worker/ping or /master/ping
+    D-->>P: 200
+    P->>P: log PING OK
+  end
+  S->>L: UPDATE {id, new ip/port}
+  L->>P: set new address (mutex)
+  Note over P: next tick uses the new address
+```
 
 ### HTTP routes
 
@@ -144,7 +207,7 @@ Both servers listen on all interfaces, with no path prefix. Responses use one sh
 |---|---|---|
 | `POST` | `/node` | Saves a node (appends it to the node list). `201`. |
 | `PUT` | `/node` | Replaces the saved node with the same `id`. The IP comes from the request, and `status` is set to `true`. `200`; `404` for an unknown id; `400` for a bad body or missing id. |
-| `GET` | `/health-check` | Returns success. Process liveness only. |
+| `GET` | `/master/ping` | Returns success (`200`). Workers ping it to check the master is alive. |
 | `GET` | `/master` | Returns id, role, name, ip and port. The node list is left off. |
 
 **Worker**
@@ -153,6 +216,7 @@ Both servers listen on all interfaces, with no path prefix. Responses use one sh
 |---|---|---|
 | `POST` | `/master` | Pairing. Saves the master's info, marks the master up, stops mDNS, and replies `201` with this worker's node. |
 | `POST` | `/node` | Reconcile from a restarted master. Same handler as `/master`. |
+| `GET` | `/worker/ping` | Returns success (`200`). The master pings it to check the worker is alive. |
 
 ### Store payloads
 
@@ -167,10 +231,12 @@ Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `
 
 ### Known holes
 
-- **Discovery is a single 10 s window** after the master starts. A worker that starts later isn't found until the master restarts.
+- **Discovery is a single 10 s window** on the master's first start only. A worker that starts later isn't found until discovery is run again (planned "find devices" command).
+- **No discovery on a master restart.** If the master and a worker both restart on new ports while the other is down, they don't find each other again.
 - **mDNS on macOS:** Go's `grandcat/zeroconf` stalls on macOS (see `dev/NOTES.md` #4). Run Orbit in the Linux container for now.
-- **No ongoing health checks:** node and master status only change on pairing or a restart.
-- **Duplicates are possible:** `POST /node` and mDNS pairing append without checking the id, so a worker discovered twice is saved twice.
+- **Ping results aren't saved yet:** pings run, but node and master `status` only change on pairing or a restart.
+- **Removed nodes keep being pinged:** the ping loop doesn't handle `DELETE` yet, and there's no way to stop a pinger.
+- **Old duplicates stay:** mDNS pairing now updates a known id instead of appending it. A store saved before this change can still hold the same id twice; `UpdateNode` updates only the first one.
 - **Stale address:** if both the master and a worker move ports while the other is down, neither can reach the other.
 - **No single-instance lock:** a second daemon of the same role on the same machine moves to a random port and shares the same store file.
 - **The master's own IP is never saved.** Workers fill it in from the address the request came from.
@@ -207,15 +273,15 @@ orbit/
 │   ├── error/                 # Daemon error codes and fatal shutdown
 │   ├── store/                 # InitStore: first start and reload of ~/.orbit/<role>.json
 │   ├── types/                 # Node, store (payloads, update helpers) and HTTP response types
-│   ├── utils/                 # HTTP server on a given/random port, JSON responses
+│   ├── utils/                 # HTTP server on a given/random port, JSON responses, ping loop
 │   └── daemon/
 │       ├── master/
-│       │   ├── controllers/   # /node (POST, PUT), /health-check, /master
+│       │   ├── controllers/   # /node (POST, PUT), /master/ping, /master
 │       │   ├── routes/
 │       │   ├── mdns/          # 10 s mDNS browse → pair with each worker
 │       │   └── workers/       # Pairing client and reconcile after a master restart
 │       └── worker/
-│           ├── controllers/   # /master and /node: save master info
+│           ├── controllers/   # /master and /node: save master info; /worker/ping
 │           ├── routes/
 │           ├── mdns/          # mDNS advertise until a master is found
 │           └── master/        # Reconcile with the master after a worker restart

@@ -22,16 +22,17 @@ import (
 
 // InitStore builds the store and starts its HTTP server; returns nil on error.
 // discoverChan is for the worker's POST /master handler; master passes nil.
+// The bool is true when a saved store was loaded (a restart), false on a first start.
 
 func decodeStore(rawBytes []byte, store *types.STORE) error {
 	err := json.Unmarshal(rawBytes, &store.STORE_INFO)
 	return err
 }
-func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) *types.STORE {
+func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) (*types.STORE, bool) {
 	rawData, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
-		return nil
+		return nil, false
 	}
 	// NO SAVED STORE
 
@@ -56,7 +57,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			// assign store master payload
 			if err := store.EncodePayload(masterPayload); err != nil {
 				sysError.NewError(ctx, "INVALID JSON", 3, err)
-				return nil
+				return nil, false
 			}
 
 			wg := &sync.WaitGroup{}
@@ -66,7 +67,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			err = store.AddPort(port)
 			if err != nil {
 				sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", 3, err)
-				return nil
+				return nil, false
 			}
 
 		} else {
@@ -100,17 +101,17 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			// Before AddPort, so the saved worker.json has the payload.
 			if err := store.EncodePayload(workerPayload); err != nil {
 				sysError.NewError(ctx, "INVALID JSON", 3, err)
-				return nil
+				return nil, false
 			}
 
 			if err := store.AddPort(port); err != nil {
 				sysError.NewError(ctx, "UNABLE TO START SERVER WORKER MASTER ", 3, err)
-				return nil
+				return nil, false
 			}
 
 		}
 
-		return store
+		return store, false
 	} else {
 		store := &types.STORE{
 			PINGING_CHANNEL: pingInputMsgChan,
@@ -118,7 +119,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		err := decodeStore(rawData, store)
 		if err != nil {
 			sysError.NewError(ctx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
-			return nil
+			return nil, false
 		}
 		// TODO: try to start server on same port and then do further.
 		if store.GetInfo().ROLE == "master" {
@@ -131,18 +132,18 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
 				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
 				if port == 0 {
-					return nil
+					return nil, false
 				}
 			} else if err != nil {
 				sysError.NewError(ctx, "UNABLE TO START MASTER SERVER", system_error.ErrFatal, err)
-				return nil
+				return nil, false
 			}
 
 			// Save only if the port changed (busy fallback, or no saved port).
 			if port != savedPort {
 				if err := store.AddPort(port); err != nil {
 					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
-					return nil
+					return nil, false
 				}
 			}
 
@@ -157,18 +158,18 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
 				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
 				if port == 0 {
-					return nil
+					return nil, false
 				}
 			} else if err != nil {
 				sysError.NewError(ctx, "UNABLE TO START WORKER SERVER", system_error.ErrFatal, err)
-				return nil
+				return nil, false
 			}
 
 			// Save only if the port changed (busy fallback, or no saved port).
 			if port != savedPort {
 				if err := store.AddPort(port); err != nil {
 					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
-					return nil
+					return nil, false
 				}
 			}
 
@@ -176,7 +177,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			worker_master_com.RetryWithMaster(ctx, log, *sysError, store, &http.Client{Timeout: 10 * time.Second}, pingInputMsgChan)
 		}
 
-		return store
+		return store, true
 	}
 
 }

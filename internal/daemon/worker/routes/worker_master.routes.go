@@ -15,5 +15,6 @@ func WorkerMaster(store *types.STORE, log *slog.Logger, sysError *system_error.S
 
 	router.Post("/master", controller.SaveMasterInfo)
 	router.Post("/node", controller.SaveMasterInfo)
+	router.Get("/worker/ping", controller.HealthCheck)
 	return router
 }

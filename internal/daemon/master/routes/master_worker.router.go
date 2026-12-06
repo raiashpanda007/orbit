@@ -15,7 +15,7 @@ func MasterWorkerRouter(store *types.STORE, sysError *system_error.SystemError, 
 
 	router.Post("/node", ctrl.SaveNode)
 	router.Put("/node", ctrl.UpdateNode)
-	router.Get("/health-check", ctrl.PingMaster)
+	router.Get("/master/ping", ctrl.PingMaster)
 	router.Get("/master", ctrl.GetMasterInfo)
 
 	return router

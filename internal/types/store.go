@@ -261,7 +261,21 @@ func (s *STORE) UpdateNode(node NODE) error {
 			if err := s.encodePayload(payload); err != nil {
 				return err
 			}
-			return s.save()
+			if err := s.save(); err != nil {
+				return err
+			}
+
+			// The node may have a new IP/port; the ping loop moves its pinger.
+			pingMsg := PingChannelType{
+				ID:        node.ID,
+				IP:        node.IP,
+				NAME:      node.NAME,
+				PORT:      node.PORT,
+				ROLE:      "worker",
+				OPERATION: UPDATE,
+			}
+			pingMsg.AddMessageInPingChannel(s.PINGING_CHANNEL)
+			return nil
 		}
 	}
 

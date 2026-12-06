@@ -69,6 +69,16 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 		return
 	}
 
+	// Ping the saved master even if this reconcile fails, so we notice when it comes back.
+	pingInputMsgChan <- types.PingChannelType{
+		ID:        masterInfo.ID,
+		IP:        masterInfo.IP,
+		NAME:      masterInfo.NAME,
+		ROLE:      "master",
+		PORT:      masterInfo.NETWORK_PORT,
+		OPERATION: types.CREATE,
+	}
+
 	// The running server's port is the truth; Node.PORT may still hold the old one.
 	node := payload.Node
 	node.PORT = store.GetInfo().NETWORK_PORT
@@ -103,14 +113,4 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 	}
 
 	log.Info("MASTER RECONCILED", "masterId", masterInfo.ID, "ip", masterInfo.IP, "port", masterInfo.NETWORK_PORT, "nodePort", node.PORT)
-
-	pingInputMsg := types.PingChannelType{
-		IP:        node.IP,
-		ID:        node.ID,
-		NAME:      node.NAME,
-		ROLE:      "master",
-		PORT:      node.PORT,
-		OPERATION: types.CREATE,
-	}
-	pingInputMsgChan <- pingInputMsg
 }
