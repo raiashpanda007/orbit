@@ -142,3 +142,21 @@ func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger,
 
 	}
 }
+func ProcessOutputMsgChan(role string, rootCtx context.Context, log *slog.Logger, sysErrr *system_error.SystemError, outputChn chan types.OutputPingChannel, store *types.STORE) {
+	log.Info("PING OUTPUT CHECK STARTING", "role", role)
+	for {
+		select {
+		case <-rootCtx.Done():
+			slog.Warn("ROOT CTX KILLED OUTPUT PING CHAN")
+			return
+		case msg := <-outputChn:
+			if role == "master" {
+				store.SetNodeStatus(msg.ID, msg.STATUS)
+			}
+			if role == "worker" {
+				store.SetMasterStatus(msg.STATUS)
+			}
+		}
+
+	}
+}

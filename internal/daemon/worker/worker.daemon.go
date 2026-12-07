@@ -13,7 +13,6 @@ import (
 )
 
 func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger) {
-	// POST /master handler sends on this to stop mDNS; buffered so it never blocks.
 	discoverChan := make(chan bool, 1)
 	inputMsgChan := make(chan types.PingChannelType, 10)
 	outMsgChan := make(chan types.OutputPingChannel, 10)
@@ -29,4 +28,5 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 
 	// Server is up and store saved, so safe to advertise now.
 	go worker_mdns.RegisterNode(rootCtx, sysError, log, workerStore, discoverChan)
+	go utils.ProcessOutputMsgChan("worker", rootCtx, log, sysError, outMsgChan, workerStore)
 }

@@ -28,6 +28,7 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 		return
 	}
 
+	go utils.ProcessOutputMsgChan("master", rootCtx, log, sysError, outMsgChan, masterStore)
 	// Restart: saved workers were reconciled, so no discovery.
 	if isRestart {
 		log.Info("RESTART, SKIPPING DISCOVERY")
@@ -35,4 +36,5 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 	}
 	workerManager := master_worker_com.InitWorkerManager(rootCtx, masterStore, log, sysError)
 	go master_mdns.Discover(rootCtx, log, sysError, workerManager)
+
 }
