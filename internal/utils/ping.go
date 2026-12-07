@@ -147,7 +147,7 @@ func ProcessOutputMsgChan(role string, rootCtx context.Context, log *slog.Logger
 	for {
 		select {
 		case <-rootCtx.Done():
-			slog.Warn("ROOT CTX KILLED OUTPUT PING CHAN")
+			log.Warn("ROOT CTX KILLED OUTPUT PING CHAN")
 			return
 		case msg := <-outputChn:
 			if role == "master" {
