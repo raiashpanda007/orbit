@@ -38,7 +38,7 @@ type MASTER_NODE_INFO struct {
 	NAME         string `json:"name"`
 	IP           string `json:"ip"`
 	NETWORK_PORT int    `json:"port"`
-	STATUS       bool   `json:"status"`
+	STATUS       STATUS `json:"status"`
 }
 
 type NODE_STORE_PAYLOAD struct {
@@ -179,8 +179,12 @@ func (s *STORE) AddNodes(node NODE) error {
 	return nil
 }
 
-// SetNodeStatus marks a saved node up (true) or down (false) and saves the store.
-func (s *STORE) SetNodeStatus(id string, up bool) error {
+// SetNodeStatus sets a saved node's status and saves the store.
+func (s *STORE) SetNodeStatus(id string, status STATUS) error {
+	if !status.IsValid() {
+		return fmt.Errorf("invalid node status %q", status)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -196,7 +200,7 @@ func (s *STORE) SetNodeStatus(id string, up bool) error {
 	found := false
 	for i := range payload.Nodes {
 		if payload.Nodes[i].ID == id {
-			payload.Nodes[i].Status = up
+			payload.Nodes[i].Status = status
 			found = true
 			break
 		}
@@ -212,8 +216,12 @@ func (s *STORE) SetNodeStatus(id string, up bool) error {
 	return s.save()
 }
 
-// SetMasterStatus marks the worker's saved master up (true) or down (false) and saves the store.
-func (s *STORE) SetMasterStatus(up bool) error {
+// SetMasterStatus sets the worker's saved master status and saves the store.
+func (s *STORE) SetMasterStatus(status STATUS) error {
+	if !status.IsValid() {
+		return fmt.Errorf("invalid master status %q", status)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -229,9 +237,39 @@ func (s *STORE) SetMasterStatus(up bool) error {
 		return errors.New("no saved master")
 	}
 
-	payload.MasterInfo.STATUS = up
+	payload.MasterInfo.STATUS = status
 
 	if err := s.encodePayload(payload); err != nil {
+		return err
+	}
+
+	return s.save()
+}
+
+// ResetStatuses sets every saved status to UNKNOWN (used on restart, before reconcile).
+func (s *STORE) ResetStatuses() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return err
+	}
+
+	switch payload := decoded.(type) {
+	case *MASTER_STORE_PAYLOAD:
+		for i := range payload.Nodes {
+			payload.Nodes[i].Status = UNKNOWN
+		}
+	case *NODE_STORE_PAYLOAD:
+		// Never paired: no master status to reset.
+		if payload.MasterInfo.ID == "" {
+			return nil
+		}
+		payload.MasterInfo.STATUS = UNKNOWN
+	}
+
+	if err := s.encodePayload(decoded); err != nil {
 		return err
 	}
 

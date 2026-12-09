@@ -24,7 +24,7 @@ func (r *PingChannelType) AddMessageInPingChannel(chn chan PingChannelType) {
 type OutputPingChannel struct {
 	ID     string `json:"id"`
 	IP     string `json:"ip"`
-	STATUS bool   `json:"status"`
+	STATUS STATUS `json:"status"`
 	NAME   string `json:"name"`
 	PORT   int    `json:"port"`
 }

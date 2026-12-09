@@ -32,6 +32,16 @@ func (d *deviceMap) setInfo(info types.PingChannelType) {
 	d.info = info
 }
 
+/*
+	Plan is pretty simple ..
+	1. ping false .. and that make the status ...
+	2. then make failedFalse .... will make the node ... or any service .. CAN'T CONNECT
+	3. then failedFalse is true ... then make the node.status == OFFLINE
+	4. Keep retrying .. (until user removes that node).
+	5. Until users asks it delete a node we won't remove  the node (later on part first complete cli part)
+
+*/
+
 func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client, inputMsg *deviceMap, outMsgChan chan types.OutputPingChannel, sysErr *system_error.SystemError, url string, failedFlag *bool) {
 	info := inputMsg.getInfo()
 	childCtx, cancel := context.WithTimeout(rootCtx, 2*time.Second)
@@ -51,7 +61,7 @@ func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client
 
 	res, err := client.Do(req)
 	if err != nil || res.StatusCode != 200 {
-		sysErr.NewError(rootCtx, "UNABLE TO CONNECT TO THE DEV :: "+info.ID, 2, err) // TODO: to add retry and status logic
+		sysErr.NewError(rootCtx, "UNABLE TO CONNECT TO THE DEV :: "+info.ID, 2, err)
 
 		if *failedFlag {
 			outMsgChan <- types.OutputPingChannel{
@@ -59,7 +69,7 @@ func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client
 				IP:     info.IP,
 				NAME:   info.NAME,
 				PORT:   info.PORT,
-				STATUS: false,
+				STATUS: types.OFFLINE,
 			}
 		}
 		*failedFlag = true
@@ -93,7 +103,6 @@ func loopHttpPingCall(rootCtx context.Context, log *slog.Logger, device *deviceM
 
 }
 
-// TODO: we have to update that the retry mechanism
 func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger, sysErr *system_error.SystemError, inputChn chan types.PingChannelType, endpoint string, outputChn chan types.OutputPingChannel) {
 	log.Info("HEALTH CHECK STARTING", "role", role)
 

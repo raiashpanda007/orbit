@@ -23,3 +23,6 @@ c. Workaround: use only interfaces that actually reach the network. When a bug s
 d. Posted on LinkedIn: https://www.linkedin.com/feed/update/urn:li:activity:7532456301453488128/
 e. GitHub issue: https://github.com/grandcat/zeroconf/issues/131
 
+
+
+we have to support ... (configurable retry count to mark a device .. (non_resp -> to offline))

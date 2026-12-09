@@ -100,6 +100,8 @@ func (r *workerManager) AddNode(ip string, port int) {
 	// Worker reports 127.0.0.1; use the address we reached it on.
 	node.IP = ip
 	node.PORT = port
+	// The worker just replied 201, so it is up.
+	node.Status = types.ONLINE
 
 	// Known ID: update the saved node. Unknown ID: add it below.
 	err = r.store.UpdateNode(node)

@@ -102,8 +102,12 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 		err = fmt.Errorf("unexpected status %d", status)
 	}
 
-	up := err == nil
-	if statusErr := store.SetMasterStatus(up); statusErr != nil {
+	// One failed contact is NO_RESP; the pinger decides OFFLINE.
+	masterStatus := types.NO_RESPONSE
+	if err == nil {
+		masterStatus = types.ONLINE
+	}
+	if statusErr := store.SetMasterStatus(masterStatus); statusErr != nil {
 		sysErr.NewError(rootCtx, "UNABLE TO SAVE MASTER STATUS", system_error.ErrInvalidData, statusErr)
 	}
 
