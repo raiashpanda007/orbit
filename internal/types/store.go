@@ -42,8 +42,8 @@ type MASTER_NODE_INFO struct {
 }
 
 type NODE_STORE_PAYLOAD struct {
-	Node       NODE `json:"node"`
-	MasterInfo MASTER_NODE_INFO
+	Node       NODE             `json:"node"`
+	MasterInfo MASTER_NODE_INFO `json:"master"`
 }
 
 func (s *STORE) save() error {
@@ -197,8 +197,10 @@ func (s *STORE) SetNodeStatus(id string, status STATUS) error {
 		return fmt.Errorf("store role %q cannot set node status", s.ROLE)
 	}
 
+	var foundedNode *NODE
 	found := false
 	for i := range payload.Nodes {
+		foundedNode = &payload.Nodes[i]
 		if payload.Nodes[i].ID == id {
 			payload.Nodes[i].Status = status
 			found = true
@@ -211,6 +213,15 @@ func (s *STORE) SetNodeStatus(id string, status STATUS) error {
 
 	if err := s.encodePayload(payload); err != nil {
 		return err
+	}
+	if status == OFFLINE {
+		s.PINGING_CHANNEL <- PingChannelType{
+			ID:        foundedNode.ID,
+			IP:        foundedNode.IP,
+			NAME:      foundedNode.NAME,
+			ROLE:      "worker",
+			OPERATION: DELETE,
+		}
 	}
 
 	return s.save()

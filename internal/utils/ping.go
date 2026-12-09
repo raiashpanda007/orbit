@@ -15,9 +15,10 @@ import (
 )
 
 type deviceMap struct {
-	mu     sync.Mutex // guards info: ProcessPingMessages writes it, the pinger reads it
-	status bool
-	info   types.PingChannelType
+	mu          sync.Mutex // guards info: ProcessPingMessages writes it, the pinger reads it
+	status      bool
+	routineChan chan bool
+	info        types.PingChannelType
 }
 
 func (d *deviceMap) getInfo() types.PingChannelType {
@@ -31,18 +32,7 @@ func (d *deviceMap) setInfo(info types.PingChannelType) {
 	defer d.mu.Unlock()
 	d.info = info
 }
-
-/*
-	Plan is pretty simple ..
-	1. ping false .. and that make the status ...
-	2. then make failedFalse .... will make the node ... or any service .. CAN'T CONNECT
-	3. then failedFalse is true ... then make the node.status == OFFLINE
-	4. Keep retrying .. (until user removes that node).
-	5. Until users asks it delete a node we won't remove  the node (later on part first complete cli part)
-
-*/
-
-func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client, inputMsg *deviceMap, outMsgChan chan types.OutputPingChannel, sysErr *system_error.SystemError, url string, failedFlag *bool) {
+func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client, inputMsg *deviceMap, outMsgChan chan types.OutputPingChannel, sysErr *system_error.SystemError, url string, failedCount *int) {
 	info := inputMsg.getInfo()
 	childCtx, cancel := context.WithTimeout(rootCtx, 2*time.Second)
 
@@ -63,7 +53,7 @@ func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client
 	if err != nil || res.StatusCode != 200 {
 		sysErr.NewError(rootCtx, "UNABLE TO CONNECT TO THE DEV :: "+info.ID, 2, err)
 
-		if *failedFlag {
+		if *failedCount == 3 {
 			outMsgChan <- types.OutputPingChannel{
 				ID:     info.ID,
 				IP:     info.IP,
@@ -72,9 +62,29 @@ func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client
 				STATUS: types.OFFLINE,
 			}
 		}
-		*failedFlag = true
+		if *failedCount < 3 {
+			outMsgChan <- types.OutputPingChannel{
+				ID:     info.ID,
+				IP:     info.IP,
+				NAME:   info.NAME,
+				PORT:   info.PORT,
+				STATUS: types.NO_RESPONSE,
+			}
+		}
+		*failedCount++
 
 	} else {
+		if *failedCount != 0 {
+			outMsgChan <- types.OutputPingChannel{
+				ID:     info.ID,
+				IP:     info.IP,
+				NAME:   info.NAME,
+				PORT:   info.PORT,
+				STATUS: types.ONLINE,
+			}
+		}
+		*failedCount = 0
+
 		log.Info("PING OK", "role", info.ROLE, "id", info.ID, "name", info.NAME, "ip", info.IP, "port", info.PORT, "status", res.StatusCode)
 	}
 
@@ -85,7 +95,7 @@ func httpPingCall(rootCtx context.Context, log *slog.Logger, client *http.Client
 func loopHttpPingCall(rootCtx context.Context, log *slog.Logger, device *deviceMap, endpoint string, outMsgChan chan types.OutputPingChannel, sysErr *system_error.SystemError) {
 	client := &http.Client{Timeout: 2 * time.Second}
 	ticker := time.NewTicker(time.Duration(5 * time.Second))
-	failedFlag := false
+	failedCount := 0
 	defer ticker.Stop()
 
 	for {
@@ -94,11 +104,15 @@ func loopHttpPingCall(rootCtx context.Context, log *slog.Logger, device *deviceM
 			// Built every tick, so an UPDATE's new address is used on the next ping.
 			info := device.getInfo()
 			completeEndPoint := "http://" + net.JoinHostPort(info.IP, strconv.Itoa(info.PORT)) + "/" + endpoint
-			httpPingCall(rootCtx, log, client, device, outMsgChan, sysErr, completeEndPoint, &failedFlag)
+			httpPingCall(rootCtx, log, client, device, outMsgChan, sysErr, completeEndPoint, &failedCount)
 
 		case <-rootCtx.Done():
 			return
+
+		case <-device.routineChan:
+			return
 		}
+
 	}
 
 }
@@ -115,8 +129,17 @@ func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger,
 		case msg := <-inputChn:
 			// TODO: handle DELETE: stop the device's pinger and remove it from devMap.
 			if msg.OPERATION == types.DELETE {
-				log.Warn("PING DELETE NOT HANDLED YET", "id", msg.ID)
+				log.Info("PING", "ID:: ", msg.ID, "DELETED")
+				dev, ok := devMap[msg.ID]
+				if !ok {
+					continue // unknown id: nothing to remove
+				}
+				dev.routineChan <- true
+				close(dev.routineChan)
+				delete(devMap, msg.ID)
+				log.Info("PING STOPPED", "id", msg.ID)
 				continue
+
 			}
 			if msg.PORT <= 0 || msg.IP == "" {
 				sysErr.NewError(rootCtx, "PING ROUTINE CAN'T GET IP AND PORT", 2, errors.New("CAN'T READ IP AND PORT"))
@@ -137,8 +160,9 @@ func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger,
 
 			// New ID: start one pinger for this device only.
 			dev := &deviceMap{
-				status: true,
-				info:   msg,
+				status:      true,
+				info:        msg,
+				routineChan: make(chan bool),
 			}
 			devMap[msg.ID] = dev
 			go loopHttpPingCall(rootCtx, log, dev, endpoint, outputChn, sysErr)

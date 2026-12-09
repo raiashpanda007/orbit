@@ -26,6 +26,8 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 		return
 	}
 
+	// TODO: on restart, advertising never stops (only POST /master or /node stops it) and a new master can take this worker over.
+	// Fix: stop advertising once RetryWithMaster succeeds; keep it only if the master can't be reached.
 	// Server is up and store saved, so safe to advertise now.
 	go worker_mdns.RegisterNode(rootCtx, sysError, log, workerStore, discoverChan)
 	go utils.ProcessOutputMsgChan("worker", rootCtx, log, sysError, outMsgChan, workerStore)

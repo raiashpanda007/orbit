@@ -18,10 +18,13 @@ For retrying logic:
 
     Plan is pretty simple ..
     --- 1st commit ---
+    (Support status enum)
+    -- 2nd commit ---
     1. ping false .. and that make the status enum...
     2. then make failedFalse .... will make the node ... or any service .. CAN'T CONNECT
     3. then failedFalse is true ... then make the node.status == OFFLINE
-    --- 2nd commit ---
+    --- 3rd commit ---
+    add logic .. remove nodes .. too .. 
     4. Keep retrying .. (until user removes that node).
     5. Until users asks it delete a node we won't remove  the node (later on part first complete cli part)
 
