@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Ping results aren't saved yet, and there are no CLI commands and no workloads yet. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Each side saves the other's status (`ONLINE`, `NO_RESP`, `OFFLINE`, `UNKNOWN`). There are no CLI commands and no workloads yet. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -103,9 +103,9 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Store reload on restart (same identity, saved port, random-port fallback if the port is taken) | ✅ Implemented (master and worker) |
 | mDNS: worker advertises `_orbit._tcp`; master browses for it | 🟡 Partial (master browses for 10 s on its first start only, not on a restart; Go mDNS stalls on macOS) |
 | Pairing: master sends its info to the worker, worker replies with its node, master saves it (a known id is updated, a new id is added) | ✅ Implemented |
-| Reconcile after a master restart (master pushes its new details to every saved worker, marks each up/down) | ✅ Implemented |
-| Reconcile after a worker restart (worker sends its node to the saved master, marks the master up/down) | ✅ Implemented |
-| Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; results aren't saved to the store yet; a removed node isn't un-pinged) |
+| Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
+| Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
+| Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; a removed node isn't un-pinged) |
 | CLI ↔ daemon communication and node commands | 🛠 Not built |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
@@ -123,11 +123,11 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 
 **Pairing (mDNS handshake)**
 1. The master finds the worker over mDNS and calls `POST /master` on it with its own id, name and port.
-2. The worker saves the master's info, using the IP the request came from, and marks the master up. It stops advertising and replies `201` with its node. It starts pinging the master.
+2. The worker saves the master's info, using the IP the request came from, and marks the master `ONLINE`. It stops advertising and replies `201` with its node. It starts pinging the master.
 3. The master takes the IP and port it reached the worker on, and checks the node's id:
    - **Known id:** it updates the saved node (`UpdateNode`), and the ping loop moves that worker's pinger to the new address.
    - **New id:** it adds the node (`AddNodes`) and starts pinging it.
-   - A freshly paired node is saved with `status: false`. It turns `true` on the next reconcile.
+   - The paired node is saved as `ONLINE`, since it just replied.
 
 ```mermaid
 sequenceDiagram
@@ -148,19 +148,19 @@ sequenceDiagram
 ```
 
 **Master restart**
-1. It reloads `master.json` and serves on the saved port. If that port is taken, it logs `SAVED PORT IN USE, MOVING TO RANDOM PORT`, moves to a random port and saves it.
+1. It reloads `master.json`, sets every saved node to `UNKNOWN` (the saved statuses are stale), and serves on the saved port. If that port is taken, it logs `SAVED PORT IN USE, MOVING TO RANDOM PORT`, moves to a random port and saves it.
 2. It calls `POST /node` on every saved worker with its current id, name and port, so workers learn its new port. Workers are contacted in parallel with a 10 s timeout each.
-3. Each node is saved as `status: true` (replied `201`) or `false` (no answer). A worker that doesn't answer never stops the master.
+3. Each node is saved as `ONLINE` (replied `201`) or `NO_RESP` (no answer); the pings decide `OFFLINE` later. A worker that doesn't answer never stops the master.
 4. Each worker that answered is handed to the ping loop.
 5. **No mDNS discovery on a restart.** If the master and a worker both restarted on new ports, they won't find each other until discovery is run again (a "find devices" command is planned).
 
 **Worker restart**
-1. It reloads `worker.json` and serves on the saved port, with the same random-port fallback.
+1. It reloads `worker.json`, sets the saved master (if any) to `UNKNOWN`, and serves on the saved port, with the same random-port fallback.
 2. If it has a saved master, it hands the master to its ping loop first, so the master is pinged even if it's down right now.
 3. It calls `PUT /node` on the master with its node and current port.
    - The master updates the node, and its ping loop moves that worker's pinger to the new port.
    - If the master doesn't know the node (`404`), it falls back to `POST /node`.
-   - It saves the master as up or down depending on whether the master answered.
+   - It saves the master as `ONLINE` or `NO_RESP` depending on whether the master answered.
    - A master that's down is only a warning; the worker keeps running.
 4. It advertises over mDNS again. A restarted master doesn't browse, so this only matters for a master on its first start.
 
@@ -177,7 +177,7 @@ Each daemon runs one ping loop (`utils.ProcessPingMessages`), started before its
    - **Known id, new address:** updates the address under a mutex (`PING UPDATED`). The pinger uses it from its next tick.
    - **`DELETE`:** not handled yet (logged and ignored).
 3. Each pinger calls `GET /worker/ping` (master → worker) or `GET /master/ping` (worker → master) every 5 seconds, with a 2 s timeout, and logs `PING OK` on `200`.
-4. A device that fails 2 pings is reported down on the output channel. Nothing reads that channel yet, so the store's `status` doesn't change.
+4. A device that fails 2 pings in a row is sent as `OFFLINE` on the output channel. `ProcessOutputMsgChan` reads it and saves it (`SetNodeStatus` on the master, `SetMasterStatus` on the worker). `NO_RESP` and recovery to `ONLINE` aren't sent yet (retry rework in progress).
 
 ```mermaid
 sequenceDiagram
@@ -205,8 +205,8 @@ Both servers listen on all interfaces, with no path prefix. Responses use one sh
 
 | Method | Path | Behavior |
 |---|---|---|
-| `POST` | `/node` | Saves a node (appends it to the node list). `201`. |
-| `PUT` | `/node` | Replaces the saved node with the same `id`. The IP comes from the request, and `status` is set to `true`. `200`; `404` for an unknown id; `400` for a bad body or missing id. |
+| `POST` | `/node` | Saves a node (appends it to the node list) as `ONLINE`. `201`. |
+| `PUT` | `/node` | Replaces the saved node with the same `id`. The IP comes from the request, and `status` is set to `ONLINE`. `200`; `404` for an unknown id; `400` for a bad body or missing id. |
 | `GET` | `/master/ping` | Returns success (`200`). Workers ping it to check the master is alive. |
 | `GET` | `/master` | Returns id, role, name, ip and port. The node list is left off. |
 
@@ -214,7 +214,7 @@ Both servers listen on all interfaces, with no path prefix. Responses use one sh
 
 | Method | Path | Behavior |
 |---|---|---|
-| `POST` | `/master` | Pairing. Saves the master's info, marks the master up, stops mDNS, and replies `201` with this worker's node. |
+| `POST` | `/master` | Pairing. Saves the master's info, marks the master `ONLINE`, stops mDNS, and replies `201` with this worker's node. |
 | `POST` | `/node` | Reconcile from a restarted master. Same handler as `/master`. |
 | `GET` | `/worker/ping` | Returns success (`200`). The master pings it to check the worker is alive. |
 
@@ -227,14 +227,25 @@ The store file holds the daemon's `id`, `role`, `name`, `ip` and `networkPort`, 
 | Master | `{ "nodes": [ node, ... ] }` |
 | Worker | `{ "node": node, "MasterInfo": { "id", "name", "ip", "port", "status" } }` |
 
-Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `usedMemory`, `totalStorage`, `usedStorage`, optional `metadata`, and `status` (`true` = up).
+Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `usedMemory`, `totalStorage`, `usedStorage`, optional `metadata`, and `status`.
+
+`status` (node and `MasterInfo`) is one of:
+
+| Value | Meaning |
+|---|---|
+| `ONLINE` | Answered the last contact (pairing, reconcile or ping). |
+| `NO_RESP` | Missed a contact, not yet declared offline. |
+| `OFFLINE` | Failed enough pings in a row to be declared down. Still pinged. |
+| `UNKNOWN` | Not checked since the daemon restarted. |
+
+`SetNodeStatus` / `SetMasterStatus` reject any other value. Store files written before this change hold `true`/`false` and no longer load: delete `~/.orbit/*.json`.
 
 ### Known holes
 
 - **Discovery is a single 10 s window** on the master's first start only. A worker that starts later isn't found until discovery is run again (planned "find devices" command).
 - **No discovery on a master restart.** If the master and a worker both restart on new ports while the other is down, they don't find each other again.
 - **mDNS on macOS:** Go's `grandcat/zeroconf` stalls on macOS (see `dev/NOTES.md` #4). Run Orbit in the Linux container for now.
-- **Ping results aren't saved yet:** pings run, but node and master `status` only change on pairing or a restart.
+- **Ping results are partly saved:** a failing device is saved as `OFFLINE`, but it isn't set back to `ONLINE` by a ping, only by pairing or a reconcile.
 - **Removed nodes keep being pinged:** the ping loop doesn't handle `DELETE` yet, and there's no way to stop a pinger.
 - **Old duplicates stay:** mDNS pairing now updates a known id instead of appending it. A store saved before this change can still hold the same id twice; `UpdateNode` updates only the first one.
 - **Stale address:** if both the master and a worker move ports while the other is down, neither can reach the other.
@@ -377,7 +388,7 @@ Start the worker first, or within 10 seconds of the master, so the master's disc
 | `http server listening` | The server is up; shows the port |
 | `DISCOVERED NODE` / `WORKER SAVED` | Master found and paired with a worker |
 | `MASTER INFO SAVED` | Worker received the master's details |
-| `NODE RECONCILED ... up=true/false` | Master restart: result per saved worker |
+| `NODE RECONCILED ... status=ONLINE/NO_RESP` | Master restart: result per saved worker |
 | `MASTER RECONCILED` / `MASTER DID NOT ANSWER` | Worker restart: result with the saved master |
 | `SAVED PORT IN USE, MOVING TO RANDOM PORT` | Saved port was taken; a new one is saved |
 

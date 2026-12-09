@@ -47,6 +47,9 @@ func (r *master_worker_controller) SaveNode(res http.ResponseWriter, req *http.R
 		return
 	}
 
+	// The worker just reached us, so it is up.
+	node.Status = types.ONLINE
+
 	err = r.store.AddNodes(node)
 	if err != nil {
 		r.sysError.NewError(ctx, "Invalid JSON data", 1, err)
@@ -83,7 +86,7 @@ func (r *master_worker_controller) UpdateNode(res http.ResponseWriter, req *http
 		node.IP = host
 	}
 	// The worker just reached us, so it is up.
-	node.Status = true
+	node.Status = types.ONLINE
 
 	if err := r.store.UpdateNode(node); err != nil {
 		if errors.Is(err, types.ErrNodeNotFound) {

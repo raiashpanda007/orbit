@@ -12,5 +12,23 @@ type NODE struct {
 	TotalStorage uint64   `json:"totalStorage"`
 	UsedStorage  uint64   `json:"usedStorage"`
 	MetaData     []string `json:"metadata,omitempty"`
-	Status       bool     `json:"status"`
+	Status       STATUS   `json:"status"`
+}
+
+type STATUS string
+
+const (
+	ONLINE      STATUS = "ONLINE"
+	NO_RESPONSE STATUS = "NO_RESP"
+	OFFLINE     STATUS = "OFFLINE"
+	UNKNOWN     STATUS = "UNKNOWN" // not checked yet (pinger start, or just restarted)
+)
+
+// IsValid reports whether s is one of the known statuses.
+func (s STATUS) IsValid() bool {
+	switch s {
+	case ONLINE, NO_RESPONSE, OFFLINE, UNKNOWN:
+		return true
+	}
+	return false
 }

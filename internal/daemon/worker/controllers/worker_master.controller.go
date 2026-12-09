@@ -52,7 +52,7 @@ func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Req
 	}
 
 	// The master just reached us, so it is up.
-	masterInfo.STATUS = true
+	masterInfo.STATUS = types.ONLINE
 
 	if err := r.store.AddMasterInfoForWorker(masterInfo); err != nil {
 		r.sysError.NewError(ctx, "UNABLE TO SAVE MASTER INFO", system_error.ErrInvalidData, err)

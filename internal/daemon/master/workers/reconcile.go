@@ -132,12 +132,16 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 		case <-rootCtx.Done():
 			return
 		case result := <-errorChan:
-			up := result.Err == nil && result.Status
-			if err := store.SetNodeStatus(result.Node.ID, up); err != nil {
+			// One failed contact is NO_RESP; the pinger decides OFFLINE.
+			status := types.NO_RESPONSE
+			if result.Err == nil && result.Status {
+				status = types.ONLINE
+			}
+			if err := store.SetNodeStatus(result.Node.ID, status); err != nil {
 				sysError.NewError(rootCtx, "UNABLE TO SAVE NODE STATUS", system_error.ErrInvalidData, err)
 			}
 
-			log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "up", up, "err", result.Err)
+			log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "status", status, "err", result.Err)
 		}
 	}
 }

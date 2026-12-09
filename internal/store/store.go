@@ -121,6 +121,11 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			sysError.NewError(ctx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
 			return nil, false
 		}
+		// Saved statuses are stale after downtime; reconcile and pings set the real ones.
+		if err := store.ResetStatuses(); err != nil {
+			sysError.NewError(ctx, "UNABLE TO RESET SAVED STATUSES", system_error.ErrFatal, err)
+			return nil, false
+		}
 		// TODO: try to start server on same port and then do further.
 		if store.GetInfo().ROLE == "master" {
 			wg := &sync.WaitGroup{}
