@@ -117,6 +117,8 @@ func loopHttpPingCall(rootCtx context.Context, log *slog.Logger, device *deviceM
 
 }
 
+// TODO: a worker that fails the master-restart reconcile is never sent here (no pinger).
+// Mark it OFFLINE there instead of NO_RESP (RetryWithWorkers, master/workers/reconcile.go).
 func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger, sysErr *system_error.SystemError, inputChn chan types.PingChannelType, endpoint string, outputChn chan types.OutputPingChannel) {
 	log.Info("HEALTH CHECK STARTING", "role", role)
 
