@@ -225,11 +225,11 @@ The store file holds the daemon's `id`, `role`, `name`, `ip` and `networkPort`, 
 | Role | Payload |
 |---|---|
 | Master | `{ "nodes": [ node, ... ] }` |
-| Worker | `{ "node": node, "MasterInfo": { "id", "name", "ip", "port", "status" } }` |
+| Worker | `{ "node": node, "master": { "id", "name", "ip", "port", "status" } }` |
 
 Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `usedMemory`, `totalStorage`, `usedStorage`, optional `metadata`, and `status`.
 
-`status` (node and `MasterInfo`) is one of:
+`status` (node and `master`) is one of:
 
 | Value | Meaning |
 |---|---|

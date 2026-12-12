@@ -31,8 +31,6 @@ func Discover(rootCtx context.Context, log *slog.Logger, sysError *system_error.
 					continue
 				}
 
-				// TODO: Update central node registry
-				// TODO: dedupe repeat mDNS announcements of the same worker (AddNodes appends duplicates)
 				if len(entry.AddrIPv4) == 0 {
 					log.Warn("DISCOVERED NODE HAS NO IPV4, SKIPPING", "name", entry.Instance)
 					continue
