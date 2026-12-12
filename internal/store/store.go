@@ -28,7 +28,7 @@ func decodeStore(rawBytes []byte, store *types.STORE) error {
 	err := json.Unmarshal(rawBytes, &store.STORE_INFO)
 	return err
 }
-func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType, writeChan chan types.DiskWrite) (*types.STORE, bool) {
+func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) (*types.STORE, bool) {
 	rawData, flag, err := GetSavedStore(role)
 	if err != nil {
 		sysError.NewError(ctx, "Unable to read store data", 3, err)
@@ -46,7 +46,6 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 				NAME: namesgenerator.GetRandomName(0),
 			},
 			PINGING_CHANNEL: pingInputMsgChan,
-			WRITE_CHANNEL:   writeChan,
 		}
 		// Create a new store
 		if role == "master" {
@@ -116,7 +115,6 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 	} else {
 		store := &types.STORE{
 			PINGING_CHANNEL: pingInputMsgChan,
-			WRITE_CHANNEL:   writeChan,
 		}
 		err := decodeStore(rawData, store)
 		if err != nil {
