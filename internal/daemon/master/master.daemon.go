@@ -18,11 +18,13 @@ import (
 func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger) {
 	inputMsgChan := make(chan types.PingChannelType, 10)
 	outMsgChan := make(chan types.OutputPingChannel, 10)
+	writeChan := make(chan types.DiskWrite, 10)
 
 	// Started before InitStore: restart reconcile and early HTTP calls push to the ping channel.
 	go utils.ProcessPingMessages("master", rootCtx, log, sysError, inputMsgChan, "worker/ping", outMsgChan)
+	go store.ProcessDiskWrites(rootCtx, log, sysError, writeChan)
 
-	masterStore, isRestart := store.InitStore(rootCtx, "master", log, sysError, nil, inputMsgChan)
+	masterStore, isRestart := store.InitStore(rootCtx, "master", log, sysError, nil, inputMsgChan, writeChan)
 	if masterStore == nil {
 		sysError.NewError(rootCtx, "UNABLE TO START MASTER", 3, errors.New("Can't create store"))
 		return

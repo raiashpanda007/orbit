@@ -27,6 +27,7 @@ type STORE struct {
 	STORE_INFO
 	mu              sync.RWMutex
 	PINGING_CHANNEL chan PingChannelType
+	WRITE_CHANNEL   chan DiskWrite
 }
 
 type MASTER_STORE_PAYLOAD struct {
@@ -55,17 +56,21 @@ func (s *STORE) save() error {
 	path := filepath.Join(dir, strings.ToLower(s.ROLE)+".json")
 
 	storeByte, err := json.Marshal(s.STORE_INFO)
-
 	if err != nil {
 		return err
 	}
 
-	err = os.WriteFile(path, storeByte, 0644)
-
-	if err != nil {
-		return err
+	if s.WRITE_CHANNEL == nil {
+		return fmt.Errorf("store write channel is not set")
 	}
-	return nil
+
+	done := make(chan error, 1)
+	s.WRITE_CHANNEL <- DiskWrite{
+		Path: path,
+		Data: storeByte,
+		Done: done,
+	}
+	return <-done
 }
 
 func payloadStructForRole(role string) (any, error) {

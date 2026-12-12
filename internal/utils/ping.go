@@ -122,14 +122,12 @@ func loopHttpPingCall(rootCtx context.Context, log *slog.Logger, device *deviceM
 func ProcessPingMessages(role string, rootCtx context.Context, log *slog.Logger, sysErr *system_error.SystemError, inputChn chan types.PingChannelType, endpoint string, outputChn chan types.OutputPingChannel) {
 	log.Info("HEALTH CHECK STARTING", "role", role)
 
-	// TODO: consume outputChn: SetNodeStatus (master) / SetMasterStatus (worker).
 	var devMap map[string]*deviceMap
 	devMap = make(map[string]*deviceMap)
 	for {
 
 		select {
 		case msg := <-inputChn:
-			// TODO: handle DELETE: stop the device's pinger and remove it from devMap.
 			if msg.OPERATION == types.DELETE {
 				log.Info("PING", "ID:: ", msg.ID, "DELETED")
 				dev, ok := devMap[msg.ID]

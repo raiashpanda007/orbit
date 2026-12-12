@@ -16,19 +16,19 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 	discoverChan := make(chan bool, 1)
 	inputMsgChan := make(chan types.PingChannelType, 10)
 	outMsgChan := make(chan types.OutputPingChannel, 10)
+	writeChan := make(chan types.DiskWrite, 10)
 
 	// Started before InitStore: the restart reconcile pushes the saved master to the ping channel.
 	go utils.ProcessPingMessages("worker", rootCtx, log, sysError, inputMsgChan, "master/ping", outMsgChan)
+	go store.ProcessDiskWrites(rootCtx, log, sysError, writeChan)
 
-	workerStore, _ := store.InitStore(rootCtx, "worker", log, sysError, discoverChan, inputMsgChan)
+	workerStore, _ := store.InitStore(rootCtx, "worker", log, sysError, discoverChan, inputMsgChan, writeChan)
 	if workerStore == nil {
 		sysError.NewError(rootCtx, "UNABLE TO START WORKER", 3, errors.New("Can't create store"))
 		return
 	}
 
-	// TODO: on restart, advertising never stops (only POST /master or /node stops it) and a new master can take this worker over.
-	// Fix: stop advertising once RetryWithMaster succeeds; keep it only if the master can't be reached.
-	// Server is up and store saved, so safe to advertise now.
+	// Advertise until a master POSTs /master, or 60s. Skipped if RetryWithMaster already succeeded.
 	go worker_mdns.RegisterNode(rootCtx, sysError, log, workerStore, discoverChan)
 	go utils.ProcessOutputMsgChan("worker", rootCtx, log, sysError, outMsgChan, workerStore)
 }
