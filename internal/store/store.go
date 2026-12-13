@@ -81,16 +81,19 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 
 			// TODO: WHEN adding yaml configuration support .. limit of resource rn accquiring  complete machine resource
 			node := types.NODE{
-				ID:           info.ID,
-				NAME:         info.NAME,
-				IP:           "127.0.0.1", // master replaces this with the IP it reached us on
-				PORT:         port,
-				TotalCPU:     1,
-				UsedCPU:      0,
-				TotalMemory:  1 * 1024 * 1024 * 1024,
-				UsedMemory:   0,
-				TotalStorage: 1 * 1024 * 1024 * 1024,
-				UsedStorage:  0,
+				ID:              info.ID,
+				NAME:            info.NAME,
+				IP:              "127.0.0.1", // TODO: (start when writing the cgroups code)master replaces this with the IP it reached us on
+				PORT:            port,
+				TotalCPU:        1,
+				UsedCPU:         0,
+				TotalMemory:     1 * 1024 * 1024 * 1024,
+				UsedMemory:      0,
+				TotalStorage:    1 * 1024 * 1024 * 1024,
+				CapacityCPU:     1,
+				CapacityMemory:  1 * 1024 * 1024 * 1024,
+				CapacityStorage: 1 * 1024 * 1024 * 1024,
+				UsedStorage:     0,
 			}
 			masterInfo := types.MASTER_NODE_INFO{}
 			workerPayload := types.NODE_STORE_PAYLOAD{

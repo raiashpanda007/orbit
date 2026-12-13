@@ -14,12 +14,10 @@ const registerTimeout = 60 * time.Second
 
 func RegisterNode(rootCtx context.Context, sysError *system_error.SystemError, log *slog.Logger, store *types.STORE, discoverdNodes <-chan bool) {
 	// Restart: RetryWithMaster already reached the saved master; don't advertise.
-	if decoded, err := store.DecodePayload(); err == nil {
-		if payload, ok := decoded.(*types.NODE_STORE_PAYLOAD); ok {
-			if payload.MasterInfo.ID != "" && payload.MasterInfo.STATUS == types.ONLINE {
-				log.Info("MASTER ALREADY RECONCILED, SKIPPING mDNS")
-				return
-			}
+	if payload, err := store.WorkerPayload(); err == nil {
+		if payload.MasterInfo.ID != "" && payload.MasterInfo.STATUS == types.ONLINE {
+			log.Info("MASTER ALREADY RECONCILED, SKIPPING mDNS")
+			return
 		}
 	}
 

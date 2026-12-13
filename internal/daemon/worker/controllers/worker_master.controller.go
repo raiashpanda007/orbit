@@ -2,7 +2,6 @@ package worker_master_controller
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 
 type WorkerMasterControllerInterface interface {
 	SaveMasterInfo(res http.ResponseWriter, req *http.Request)
+	UpdateNode(res http.ResponseWriter, req *http.Request)
 	HealthCheck(res http.ResponseWriter, req *http.Request)
 }
 
@@ -68,21 +68,37 @@ func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Req
 	default:
 	}
 
-	decoded, err := r.store.DecodePayload()
+	payload, err := r.store.WorkerPayload()
 	if err != nil {
-		r.sysError.NewError(ctx, "UNABLE TO READ WORKER PAYLOAD", system_error.ErrInvalidData, err)
-		utils.SendError(res, http.StatusInternalServerError, "unable to read worker info", err)
-		return
-	}
-	payload, ok := decoded.(*types.NODE_STORE_PAYLOAD)
-	if !ok {
-		err := fmt.Errorf("store payload is %T, not a worker payload", decoded)
 		r.sysError.NewError(ctx, "UNABLE TO READ WORKER PAYLOAD", system_error.ErrInvalidData, err)
 		utils.SendError(res, http.StatusInternalServerError, "unable to read worker info", err)
 		return
 	}
 
 	utils.SendSuccess(res, http.StatusCreated, "MASTER INFO SAVED", payload.Node)
+}
+
+// UpdateNode saves the master's CLI edit (name, Total*, metadata) onto this worker's NODE.
+func (r *workerController) UpdateNode(res http.ResponseWriter, req *http.Request) {
+	ctx := req.Context()
+
+	// NODE_UPDATE has only the editable fields, so status/IP/port/capacity/used can't be changed here.
+	var update types.NODE_UPDATE
+	if err := json.NewDecoder(req.Body).Decode(&update); err != nil {
+		r.sysError.NewError(ctx, "INVALID NODE UPDATE", system_error.ErrInvalidData, err)
+		utils.SendError(res, http.StatusBadRequest, "invalid JSON body", err)
+		return
+	}
+
+	node, err := r.store.ApplyNodeUpdate(update)
+	if err != nil {
+		r.sysError.NewError(ctx, "UNABLE TO SAVE NODE UPDATE", system_error.ErrInvalidData, err)
+		utils.SendError(res, http.StatusInternalServerError, "unable to save node update", err)
+		return
+	}
+
+	r.log.Info("NODE UPDATED BY MASTER", "name", node.NAME, "totalCPU", node.TotalCPU, "totalMemory", node.TotalMemory, "totalStorage", node.TotalStorage)
+	utils.SendSuccess(res, http.StatusOK, "Node updated", node)
 }
 
 func (r *workerController) HealthCheck(res http.ResponseWriter, req *http.Request) {

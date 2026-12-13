@@ -1,13 +1,20 @@
 package types
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/raiashpanda007/orbit/internal/disk"
 )
@@ -28,6 +35,7 @@ type STORE_INFO struct {
 type STORE struct {
 	STORE_INFO
 	mu              sync.RWMutex
+	editMu          sync.Mutex // serializes EditNode calls (held across the worker call; mu isn't)
 	PINGING_CHANNEL chan PingChannelType
 }
 
@@ -123,11 +131,32 @@ func (s *STORE) encodePayload(payload any) error {
 	return nil
 }
 
-// DecodePayload returns PAYLOAD as MASTER_STORE_PAYLOAD (master) or NODE_STORE_PAYLOAD (worker).
-func (s *STORE) DecodePayload() (any, error) {
+// payloadAs decodes PAYLOAD and checks it is a T (errors if the role doesn't match). Caller must hold s.mu.
+func payloadAs[T MASTER_STORE_PAYLOAD | NODE_STORE_PAYLOAD](s *STORE) (T, error) {
+	var zero T
+	decoded, err := s.decodePayload()
+	if err != nil {
+		return zero, err
+	}
+	payload, ok := decoded.(*T)
+	if !ok {
+		return zero, fmt.Errorf("store role %q has no %T", s.ROLE, zero)
+	}
+	return *payload, nil
+}
+
+// MasterPayload returns a copy of the master's PAYLOAD; errors on a worker store.
+func (s *STORE) MasterPayload() (MASTER_STORE_PAYLOAD, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.decodePayload()
+	return payloadAs[MASTER_STORE_PAYLOAD](s)
+}
+
+// WorkerPayload returns a copy of the worker's PAYLOAD; errors on a master store.
+func (s *STORE) WorkerPayload() (NODE_STORE_PAYLOAD, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return payloadAs[NODE_STORE_PAYLOAD](s)
 }
 
 // EncodePayload sets PAYLOAD from a MASTER_STORE_PAYLOAD or NODE_STORE_PAYLOAD matching s.ROLE.
@@ -331,6 +360,116 @@ func (s *STORE) UpdateNode(node NODE) error {
 	}
 
 	return fmt.Errorf("%w: %q", ErrNodeNotFound, node.ID)
+}
+
+// ErrWorkerUpdate: the worker didn't accept a node update, so the master saved nothing.
+var ErrWorkerUpdate = errors.New("worker did not accept the node update")
+
+// EditNode applies edit to node id on a copy, sends the result to that worker (PUT /update),
+// and saves on the master only if the worker answers 200. Returns the saved node.
+func (s *STORE) EditNode(ctx context.Context, id string, edit func(node *NODE) error) (NODE, error) {
+	// One edit at a time, so two CLI edits can't reach the worker and the master in different orders.
+	s.editMu.Lock()
+	defer s.editMu.Unlock()
+
+	payload, err := s.MasterPayload()
+	if err != nil {
+		return NODE{}, err
+	}
+	i := slices.IndexFunc(payload.Nodes, func(n NODE) bool { return n.ID == id })
+	if i < 0 {
+		return NODE{}, fmt.Errorf("%w: %q", ErrNodeNotFound, id)
+	}
+	node := payload.Nodes[i]
+	if err := edit(&node); err != nil {
+		return NODE{}, err
+	}
+	update := node.UpdatePayload()
+
+	// Worker first, without the store lock, so pings and reads don't wait on the network.
+	if err := sendNodeUpdate(ctx, node.IP, node.PORT, update); err != nil {
+		return NODE{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Re-read: a ping or the worker's PUT /node may have changed status/IP/port meanwhile.
+	payload, err = payloadAs[MASTER_STORE_PAYLOAD](s)
+	if err != nil {
+		return NODE{}, err
+	}
+	i = slices.IndexFunc(payload.Nodes, func(n NODE) bool { return n.ID == id })
+	if i < 0 {
+		return NODE{}, fmt.Errorf("%w: %q", ErrNodeNotFound, id)
+	}
+	update.ApplyTo(&payload.Nodes[i])
+
+	oldPayload := s.PAYLOAD
+	if err := s.encodePayload(payload); err != nil {
+		return NODE{}, err
+	}
+	if err := s.save(); err != nil {
+		s.PAYLOAD = oldPayload // keep memory the same as disk
+		return NODE{}, err
+	}
+	return payload.Nodes[i], nil
+}
+
+// sendNodeUpdate PUTs update to the worker's /update and waits up to 5 s for a 200.
+func sendNodeUpdate(ctx context.Context, ip string, port int, update NODE_UPDATE) error {
+	// Only name, Total* and metadata go to the worker.
+	nodeInfoStr, err := json.Marshal(update)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	url := "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/update"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(nodeInfoStr))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{}
+	res, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrWorkerUpdate, err)
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: worker answered %d", ErrWorkerUpdate, res.StatusCode)
+	}
+	return nil
+}
+
+// ApplyNodeUpdate saves the master's update onto this worker's own NODE (worker only) and returns it.
+func (s *STORE) ApplyNodeUpdate(update NODE_UPDATE) (NODE, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	payload, err := payloadAs[NODE_STORE_PAYLOAD](s)
+	if err != nil {
+		return NODE{}, err
+	}
+	update.ApplyTo(&payload.Node)
+
+	oldPayload, oldName := s.PAYLOAD, s.NAME
+	if err := s.encodePayload(payload); err != nil {
+		return NODE{}, err
+	}
+	// Keep the store's own name (used for mDNS) the same as the node's.
+	s.NAME = payload.Node.NAME
+
+	if err := s.save(); err != nil {
+		s.PAYLOAD, s.NAME = oldPayload, oldName // keep memory the same as disk
+		return NODE{}, err
+	}
+	return payload.Node, nil
 }
 
 func (s *STORE) AddPort(port int) error {

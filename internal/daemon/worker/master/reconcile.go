@@ -51,14 +51,9 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 		return
 	}
 
-	decoded, err := store.DecodePayload()
+	payload, err := store.WorkerPayload()
 	if err != nil {
 		sysErr.NewError(rootCtx, "INVALID JSON SAVED", 3, err)
-		return
-	}
-	payload, ok := decoded.(*types.NODE_STORE_PAYLOAD)
-	if !ok {
-		sysErr.NewError(rootCtx, "INVALID JSON SAVED", 3, fmt.Errorf("store payload is %T, not a worker payload", decoded))
 		return
 	}
 
