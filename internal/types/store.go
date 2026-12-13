@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/raiashpanda007/orbit/internal/disk"
 )
 
 const storeDIRName = ".orbit"
@@ -60,7 +62,7 @@ func (s *STORE) save() error {
 		return err
 	}
 
-	err = os.WriteFile(path, storeByte, 0644)
+	err = disk.SaveDisk(storeByte, path)
 
 	if err != nil {
 		return err
