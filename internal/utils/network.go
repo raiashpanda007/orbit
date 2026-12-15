@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"strconv"
 	"sync"
 	"syscall"
@@ -69,4 +71,56 @@ func StartServerOnPort(ctx context.Context, wg *sync.WaitGroup, sysError *system
 
 	log.Info("http server listening", "port", port)
 	return port, nil
+}
+
+func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemError, log *slog.Logger, router chi.Router, sockFilePath string) {
+	err := os.Remove(sockFilePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		sysErr.NewError(rootCtx, "UNABLE TO DELETE OLD SOCKET FILE", 3, err)
+		return
+	}
+
+	// TODO: Add permission support for unix socket file path
+
+	listener, err := net.Listen("unix", sockFilePath)
+
+	if err != nil {
+		sysErr.NewError(rootCtx, "UNABLE TO START SOCKET SERVER", 3, err)
+		return
+	}
+
+	defer os.Remove(sockFilePath)
+
+	server := http.Server{
+		Handler: router,
+	}
+
+	go func() {
+		log.Info("STARTING SOCK SERVER", "socket file path :", sockFilePath)
+		err := server.Serve(listener)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			sysErr.NewError(rootCtx, "unable to serve socket file server", 3, err)
+			return
+		}
+
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(quit)
+	childCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
+
+	select {
+	case <-rootCtx.Done():
+	case <-quit:
+	}
+	log.Info("CLOSING SERVER AT ", "SOCKFILEPATH", sockFilePath)
+	err = server.Shutdown(childCtx)
+	if err != nil {
+		log.Error("SERVER SHUTDOWN FAILED", "error", err)
+		if closeErr := server.Close(); closeErr != nil {
+			sysErr.NewError(rootCtx, "UNABLE TO CLOSE SOCKET SERVER", 3, closeErr)
+		}
+	}
 }
