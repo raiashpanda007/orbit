@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	cli_service "github.com/raiashpanda007/orbit/internal/cli/service"
 	worker_mdns "github.com/raiashpanda007/orbit/internal/daemon/worker/mdns"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/store"
@@ -29,4 +30,6 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 	// Advertise until a master POSTs /master, or 60s. Skipped if RetryWithMaster already succeeded.
 	go worker_mdns.RegisterNode(rootCtx, sysError, log, workerStore, discoverChan)
 	go utils.ProcessOutputMsgChan("worker", rootCtx, log, sysError, outMsgChan, workerStore)
+
+	go cli_service.StartCliService(rootCtx, log, sysError, "worker", workerStore)
 }

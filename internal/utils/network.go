@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -74,7 +75,14 @@ func StartServerOnPort(ctx context.Context, wg *sync.WaitGroup, sysError *system
 }
 
 func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemError, log *slog.Logger, router chi.Router, sockFilePath string) {
-	err := os.Remove(sockFilePath)
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		sysErr.NewError(rootCtx, "CAN'T READ HOME DIR", 3, err)
+		return
+	}
+	sockFilePath = filepath.Join(home, sockFilePath)
+	err = os.Remove(sockFilePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		sysErr.NewError(rootCtx, "UNABLE TO DELETE OLD SOCKET FILE", 3, err)
 		return

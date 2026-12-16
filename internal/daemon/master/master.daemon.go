@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
+	cli_service "github.com/raiashpanda007/orbit/internal/cli/service"
 	master_mdns "github.com/raiashpanda007/orbit/internal/daemon/master/mdns"
 	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
@@ -29,6 +30,7 @@ func Start(rootCtx context.Context, sysError *system_error.SystemError, log *slo
 	}
 
 	go utils.ProcessOutputMsgChan("master", rootCtx, log, sysError, outMsgChan, masterStore)
+	go cli_service.StartCliService(rootCtx, log, sysError, "master", masterStore)
 	// Restart: saved workers were reconciled, so no discovery.
 	if isRestart {
 		log.Info("RESTART, SKIPPING DISCOVERY")

@@ -8,7 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
+	master_mdns "github.com/raiashpanda007/orbit/internal/daemon/master/mdns"
+	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
 	"github.com/raiashpanda007/orbit/internal/utils"
@@ -19,6 +22,7 @@ type MasterCLIcontroller interface {
 	// UpdateMasterInfo(res http.ResponseWriter, req *http.Request)
 	GetNode(res http.ResponseWriter, req *http.Request)
 	UpdateNode(res http.ResponseWriter, req *http.Request)
+	DiscoverNodes(res http.ResponseWriter, req *http.Request)
 }
 
 // nodeUpdateSchema is the CLI's node edit: a field left out (nil) stays as it is.
@@ -85,6 +89,36 @@ func checkTotal[T float64 | uint64](field string, total, capacity T) error {
 		return fmt.Errorf("%w: total%s %v is above capacity%s %v", errInvalidNodeUpdate, field, total, field, capacity)
 	}
 	return nil
+}
+
+func getNodeList(store *types.STORE) ([]types.NODE, error) {
+	masterPayload, err := store.MasterPayload()
+	if err != nil {
+		return nil, err
+	}
+	return masterPayload.Nodes, nil
+}
+func convertListMP(list []types.NODE) map[string]types.NODE {
+	res := make(map[string]types.NODE)
+	for _, item := range list {
+		res[item.ID] = item
+	}
+	return res
+}
+
+func getNewNodeList(oldList, newList []types.NODE) []types.NODE {
+	newNodes := []types.NODE{}
+	oldListMap := convertListMP(oldList)
+	newListMap := convertListMP(newList)
+
+	for key, value := range newListMap {
+		_, ok := oldListMap[key]
+		if !ok {
+			newNodes = append(newNodes, value)
+		}
+	}
+
+	return newNodes
 }
 
 type masterCliController struct {
@@ -176,4 +210,27 @@ func (r *masterCliController) UpdateNode(res http.ResponseWriter, req *http.Requ
 
 	r.log.Info("NODE UPDATED FROM CLI", "id", nodeId)
 	utils.SendSuccess(res, http.StatusOK, "Node updated", updated)
+}
+
+func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.Request) {
+	oldMasterPayload, err := r.store.MasterPayload()
+	if err != nil {
+		utils.SendError(res, http.StatusInternalServerError, "Internal server error", nil)
+		r.sysError.NewError(r.rootCtx, "Unable to load master store payload", 3, err)
+		return
+	}
+
+	masterWorkerManager := master_worker_com.InitWorkerManager(r.rootCtx, r.store, r.log, r.sysError)
+	// THIS IS LEFT PURPOSE FULLY
+	master_mdns.Discover(r.rootCtx, r.log, r.sysError, masterWorkerManager)
+	time.Sleep(2 * time.Second)
+	newMasterPayload, err := r.store.MasterPayload()
+	newList := getNewNodeList(oldMasterPayload.Nodes, newMasterPayload.Nodes)
+
+	if len(newList) != 0 {
+		utils.SendSuccess(res, http.StatusOK, "No New list found", newList)
+		return
+	}
+
+	utils.SendSuccess(res, http.StatusCreated, string(len(newList))+" new nodes found", newList)
 }
