@@ -222,8 +222,13 @@ func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.R
 
 	masterWorkerManager := master_worker_com.InitWorkerManager(r.rootCtx, r.store, r.log, r.sysError)
 	// THIS IS LEFT PURPOSE FULLY
-	master_mdns.Discover(r.rootCtx, r.log, r.sysError, masterWorkerManager)
-	time.Sleep(2 * time.Second)
+	master_mdns.Discover(req.Context(), r.log, r.sysError, masterWorkerManager)
+	select {
+	case <-time.After(2 * time.Second):
+	case <-req.Context().Done():
+		return
+	}
+
 	newMasterPayload, err := r.store.MasterPayload()
 	newList := getNewNodeList(oldMasterPayload.Nodes, newMasterPayload.Nodes)
 

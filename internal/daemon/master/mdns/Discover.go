@@ -26,7 +26,11 @@ func Discover(rootCtx context.Context, log *slog.Logger, sysError *system_error.
 			case <-rootCtx.Done():
 				return
 
-			case entry := <-entries:
+			case entry, ok := <-entries:
+				// zeroconf closes entries when the browse ends.
+				if !ok {
+					return
+				}
 				if entry == nil {
 					continue
 				}

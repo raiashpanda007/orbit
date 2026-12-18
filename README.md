@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Each side saves the other's status (`ONLINE`, `NO_RESP`, `OFFLINE`, `UNKNOWN`). There are no CLI commands and no workloads yet. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Each side saves the other's status (`ONLINE`, `NO_RESP`, `OFFLINE`, `UNKNOWN`). The `orbit` CLI can show, update and discover nodes on the master. There are no workloads yet. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -35,7 +35,7 @@ Every machine runs the Orbit daemon (`orbitd`) in one of two roles.
 
 Users interact with their local daemon through the `orbit` CLI. The daemon does the long-running work: discovery, networking, node management and the other background services.
 
-Today the CLI only prints help. The daemons do the rest:
+Today the CLI talks to the **master** on the same machine (see [Run the CLI](#run-the-cli)); a worker has no CLI server yet. The daemons do the rest:
 - `orbitd worker` advertises itself over mDNS.
 - `orbitd master` finds it and pairs with it.
 - After a restart, each side reloads its saved store, serves on its saved port (or a new one if that port is taken) and tells the other side where it is now.
@@ -48,7 +48,7 @@ flowchart LR
     user([User]) --> cli["orbit CLI"]
 
     subgraph local["This machine"]
-        cli -- "not connected yet" --> daemon["orbitd"]
+        cli -- "Unix socket (master only)" --> daemon["orbitd"]
         daemon --> store[("~/.orbit/role.json")]
         daemon --> http["HTTP on saved or random port"]
     end
@@ -106,7 +106,7 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; a removed node isn't un-pinged) |
-| CLI ↔ daemon communication and node commands | 🛠 Not built |
+| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only; no node removal) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
 | Tests and CI | 🛠 Not built |
@@ -152,7 +152,7 @@ sequenceDiagram
 2. It calls `POST /node` on every saved worker with its current id, name and port, so workers learn its new port. Workers are contacted in parallel with a 10 s timeout each.
 3. Each node is saved as `ONLINE` (replied `201`) or `NO_RESP` (no answer); the pings decide `OFFLINE` later. A worker that doesn't answer never stops the master.
 4. Each worker that answered is handed to the ping loop.
-5. **No mDNS discovery on a restart.** If the master and a worker both restarted on new ports, they won't find each other until discovery is run again (a "find devices" command is planned).
+5. **No mDNS discovery on a restart.** If the master and a worker both restarted on new ports, they won't find each other until discovery is run again (`orbit nodes discover`).
 
 **Worker restart**
 1. It reloads `worker.json`, sets the saved master (if any) to `UNKNOWN`, and serves on the saved port, with the same random-port fallback.
@@ -242,7 +242,7 @@ Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `
 
 ### Known holes
 
-- **Discovery is a single 10 s window** on the master's first start only. A worker that starts later isn't found until discovery is run again (planned "find devices" command).
+- **Discovery is a single 10 s window** on the master's first start only. A worker that starts later isn't found until discovery is run again (`orbit nodes discover`).
 - **No discovery on a master restart.** If the master and a worker both restart on new ports while the other is down, they don't find each other again.
 - **mDNS on macOS:** Go's `grandcat/zeroconf` stalls on macOS (see `dev/NOTES.md` #4). Run Orbit in the Linux container for now.
 - **Ping results are partly saved:** a failing device is saved as `OFFLINE`, but it isn't set back to `ONLINE` by a ping, only by pairing or a reconcile.
@@ -279,7 +279,11 @@ orbit/
 │   ├── orbit/                 # CLI binary
 │   └── orbitd/                # Daemon binary (master and worker)
 ├── internal/
-│   ├── cli/                   # Cobra root command and log flags
+│   ├── cli/                   # Cobra root command and global flags
+│   │   ├── commands/          # One file per command: flags, client call, UI
+│   │   ├── client/            # Calls the master over its Unix socket
+│   │   ├── ui/                # Tables, JSON, messages, colours, sizes
+│   │   └── service/           # Daemon side: starts the CLI socket server
 │   ├── logger/                # Shared slog logger and default log paths
 │   ├── error/                 # Daemon error codes and fatal shutdown
 │   ├── store/                 # InitStore: first start and reload of ~/.orbit/<role>.json
@@ -356,14 +360,35 @@ go build -o bin/orbitd ./cmd/orbitd
 
 ### Run the CLI
 
+The commands talk to the `orbitd master` running on the same machine, over `~/.orbit/master.sock`.
+
+| Command | What it does |
+|---|---|
+| `orbit status` | Shows the master and how many nodes it has, by status |
+| `orbit nodes list [--status ONLINE]` | Lists the saved nodes |
+| `orbit nodes get <node-id>` | Shows one node in full |
+| `orbit nodes update <node-id> [flags]` | Changes a node's name, limits or metadata |
+| `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
+
+`orbit nodes update` changes only the flags you give. The worker gets the change first; if it doesn't accept it, nothing is saved.
+
+| Flag | Description |
+|---|---|
+| `--name` | New name |
+| `--cpu` | CPU cores Orbit may use |
+| `--memory`, `--storage` | Amount Orbit may use: a size such as `512MiB` or `4GiB`, or plain bytes |
+| `--metadata` | Comma-separated labels; replaces the whole list, `""` clears it |
+
 ```sh
-./bin/orbit --help
+./bin/orbit nodes update <node-id> --name build-box --memory 512MiB --metadata gpu,rack-1
+./bin/orbit nodes list -o json | jq '.[].name'
 ```
 
-No node commands exist yet. The root command prints help and accepts the global logging flags:
+Results go to stdout; progress and errors go to stderr, and an error exits 1. Global flags:
 
 | Flag | Default | Description |
 |---|---|---|
+| `-o`, `--output` | `table` | `table` or `json` |
 | `--log-level` | `warn` | `debug`, `info`, `warn` or `error` |
 | `--log-output` | `console` | `console` (stderr), `file` or `both` |
 | `--log-file` | per-OS default (below) | Log file used when output is `file` or `both` |
@@ -445,8 +470,8 @@ go test ./...
 3. **Discovery and pairing**: worker advertises over mDNS, master finds and pairs with it. *(done; single 10 s browse window, stalls on macOS)*
 4. **Restart reconcile**: master and worker each tell the other their new address after a restart. *(done)*
 5. **Health**: periodic pings from the master to workers (and worker to master), up/down tracking, re-advertising when the master is lost. *(next)*
-6. **CLI ↔ daemon**: a local-only server in each daemon, plus the first real commands (for example `orbit status`, `orbit nodes`). *(next)*
-7. **Node management**: CLI commands to list, inspect, and manage nodes; real resource reporting.
+6. **CLI ↔ daemon**: a local-only server in each daemon, plus the first real commands (`orbit status`, `orbit nodes`). *(done for the master; worker open)*
+7. **Node management**: removing nodes from the CLI; real resource reporting.
 8. **Workloads**: scheduling work onto workers.
 
 The order and scope may change as the project evolves.
