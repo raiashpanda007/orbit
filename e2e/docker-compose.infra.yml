@@ -1,0 +1,28 @@
+services:
+  master:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile
+    container_name: orbit-master
+    command: ["master"]
+    networks:
+      - orbit-test
+    volumes:
+      - orbit-master-data:/var/lib/orbit
+  worker:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile
+    command: ["worker"]
+    scale: 3
+    networks:
+      - orbit-test
+    depends_on:
+      - master
+
+networks:
+  orbit-test:
+    driver: bridge
+
+volumes:
+  orbit-master-data:
