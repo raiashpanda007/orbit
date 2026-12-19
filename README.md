@@ -370,6 +370,8 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 | `orbit nodes update <node-id> [flags]` | Changes a node's name, limits or metadata |
 | `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
 
+`orbit nodes list` shows the first 8 characters of each node's ID, and `<node-id>` accepts any start of an ID that matches one node. `orbit nodes get` and `-o json` show the full ID.
+
 `orbit nodes update` changes only the flags you give. The worker gets the change first; if it doesn't accept it, nothing is saved.
 
 | Flag | Description |

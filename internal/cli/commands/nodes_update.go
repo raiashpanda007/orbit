@@ -21,13 +21,14 @@ func newNodesUpdate(app *App) *cobra.Command {
 		Use:   "update <node-id>",
 		Short: "Change a node's name, limits or metadata",
 		Long: `Change a node's name, limits or metadata. Only the flags you give are changed.
+The node id can be the short one from "orbit nodes list".
 
 The worker gets the change first; if it doesn't accept it, nothing is saved.
 A limit can't be higher than the machine's capacity.`,
-		Example: `  orbit nodes update 8b1e6c52-7d0f-4c1e-9a55-0f6f3f1d2a77 --name build-box
-  orbit nodes update 8b1e6c52-7d0f-4c1e-9a55-0f6f3f1d2a77 --cpu 2 --memory 4GiB
-  orbit nodes update 8b1e6c52-7d0f-4c1e-9a55-0f6f3f1d2a77 --metadata gpu,rack-1
-  orbit nodes update 8b1e6c52-7d0f-4c1e-9a55-0f6f3f1d2a77 --metadata ""`,
+		Example: `  orbit nodes update 8b1e6c52 --name build-box
+  orbit nodes update 8b1e6c52 --cpu 2 --memory 4GiB
+  orbit nodes update 8b1e6c52 --metadata gpu,rack-1
+  orbit nodes update 8b1e6c52 --metadata ""`,
 		Args: nodeIDArg,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var update client.NodeUpdate

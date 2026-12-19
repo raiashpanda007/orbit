@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/raiashpanda007/orbit/internal/types"
 )
@@ -52,16 +53,26 @@ func (c *Client) Nodes(ctx context.Context) ([]types.NODE, error) {
 	return payload.Nodes, err
 }
 
+// Node returns one node; id can be the start of the node's ID.
 func (c *Client) Node(ctx context.Context, id string) (types.NODE, error) {
+	id, err := c.fullNodeID(ctx, id)
+	if err != nil {
+		return types.NODE{}, err
+	}
 	var node types.NODE
-	err := c.do(ctx, request{method: http.MethodGet, path: nodePath(id), timeout: requestTimeout}, &node)
+	err = c.do(ctx, request{method: http.MethodGet, path: nodePath(id), timeout: requestTimeout}, &node)
 	return node, nodeError(id, err)
 }
 
 // UpdateNode edits a node on the master and its worker, and returns the saved node.
+// id can be the start of the node's ID.
 func (c *Client) UpdateNode(ctx context.Context, id string, update NodeUpdate) (types.NODE, error) {
+	id, err := c.fullNodeID(ctx, id)
+	if err != nil {
+		return types.NODE{}, err
+	}
 	var node types.NODE
-	err := c.do(ctx, request{method: http.MethodPut, path: nodePath(id), body: update, timeout: requestTimeout}, &node)
+	err = c.do(ctx, request{method: http.MethodPut, path: nodePath(id), body: update, timeout: requestTimeout}, &node)
 	return node, nodeError(id, err)
 }
 
@@ -74,6 +85,28 @@ func (c *Client) DiscoverNodes(ctx context.Context) ([]types.NODE, error) {
 	// The master returns them in random order.
 	slices.SortFunc(nodes, func(a, b types.NODE) int { return cmp.Compare(a.NAME, b.NAME) })
 	return nodes, nil
+}
+
+// fullNodeID finds the one node whose ID starts with id, because the master only knows full IDs.
+func (c *Client) fullNodeID(ctx context.Context, id string) (string, error) {
+	nodes, err := c.Nodes(ctx)
+	if err != nil {
+		return "", err
+	}
+	var matches []string
+	for _, n := range nodes {
+		// An old store can hold the same node twice; that's still one match.
+		if strings.HasPrefix(n.ID, strings.ToLower(id)) && !slices.Contains(matches, n.ID) {
+			matches = append(matches, n.ID)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", &NodeNotFoundError{ID: id}
+	case 1:
+		return matches[0], nil
+	}
+	return "", fmt.Errorf("node id %q matches %d nodes, give more characters: %s", id, len(matches), strings.Join(matches, ", "))
 }
 
 // nodePath sends the ID in the path and as ?id=, which is what the master reads today.

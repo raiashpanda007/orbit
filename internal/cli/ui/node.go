@@ -12,6 +12,9 @@ import (
 // statusOrder is the order statuses are counted in.
 var statusOrder = []types.STATUS{types.ONLINE, types.NO_RESPONSE, types.OFFLINE, types.UNKNOWN}
 
+// shortIDLength is the first block of a UUID; the full ID is in "nodes get" and JSON.
+const shortIDLength = 8
+
 // Master prints the master's details with a count of its nodes.
 func (u *UI) Master(info types.STORE_INFO, nodes []types.NODE) error {
 	if u.Format == FormatJSON {
@@ -41,7 +44,7 @@ func (u *UI) Nodes(nodes []types.NODE, empty string) error {
 	rows := [][]cell{textRow("ID", "NAME", "STATUS", "ADDRESS", "CPU", "MEMORY", "STORAGE")}
 	for _, n := range nodes {
 		rows = append(rows, []cell{
-			text(n.ID),
+			text(shortID(n.ID)),
 			text(n.NAME),
 			statusCell(n.Status),
 			text(address(n)),
@@ -115,6 +118,10 @@ func nodeCounts(nodes []types.NODE) string {
 		return strconv.Itoa(len(nodes))
 	}
 	return fmt.Sprintf("%d (%s)", len(nodes), strings.Join(parts, ", "))
+}
+
+func shortID(id string) string {
+	return id[:min(len(id), shortIDLength)]
 }
 
 func address(n types.NODE) string {
