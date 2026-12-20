@@ -1,4 +1,4 @@
-package worker_master_controller
+package worker_controller
 
 import (
 	"encoding/json"

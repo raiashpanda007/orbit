@@ -23,6 +23,7 @@ type MasterCLIcontroller interface {
 	GetNode(res http.ResponseWriter, req *http.Request)
 	UpdateNode(res http.ResponseWriter, req *http.Request)
 	DiscoverNodes(res http.ResponseWriter, req *http.Request)
+	DeleteNode(res http.ResponseWriter, req *http.Request)
 }
 
 // nodeUpdateSchema is the CLI's node edit: a field left out (nil) stays as it is.
@@ -238,4 +239,25 @@ func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.R
 	}
 
 	utils.SendSuccess(res, http.StatusCreated, string(len(newList))+" new nodes found", newList)
+}
+
+func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Request) {
+	id := req.URL.Query().Get("id")
+
+	flag, err := r.store.DeleteNode(id)
+
+	if !flag {
+		if err != nil {
+			if err == types.ErrNodeNotFound {
+				utils.SendError(res, http.StatusNotFound, "No node found for id "+id, err)
+				return
+			}
+			utils.SendError(res, http.StatusInternalServerError, "INTERNAL SERVER ERROR", err)
+			return
+
+		}
+		utils.SendSuccess(res, http.StatusPartialContent, "NODE ONLY DELETED ON MASTER CAN'T DELETE NODE MACHINE AND KILL NODE DAEMON", nil)
+		return
+	}
+	utils.SendSuccess(res, http.StatusOK, "DELETION OF NODE IS SUCCESSFULL", nil)
 }

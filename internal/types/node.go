@@ -1,5 +1,13 @@
 package types
 
+import (
+	"context"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
 type NODE struct {
 	ID              string   `json:"id"`
 	NAME            string   `json:"name"`
@@ -63,4 +71,30 @@ func (s STATUS) IsValid() bool {
 		return true
 	}
 	return false
+}
+
+func (n *NODE) Delete() (bool, error) {
+	//TODO: build http client and send request ... and return flag .. to the system
+	// 5 sec context
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	endpoint := "http://" + net.JoinHostPort(n.IP, strconv.Itoa(n.PORT)) + "/delete"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{}
+	res, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+
+	if res.StatusCode != 201 {
+		return false, nil
+	}
+
+	return true, nil
 }

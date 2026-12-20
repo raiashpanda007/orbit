@@ -39,5 +39,6 @@ func MasterCliWorkerRouter(store *types.STORE, sysError *system_error.SystemErro
 	router.Get("/nodes/{nodeID}", ctrl.GetNode)
 	router.Put("/nodes/{nodeID}", ctrl.UpdateNode)
 	router.Post("/nodes/", ctrl.DiscoverNodes)
+	router.Delete("nodes/{nodeID}", ctrl.DeleteNode)
 	return router
 }
