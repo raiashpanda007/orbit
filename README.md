@@ -109,7 +109,8 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only; no node removal) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
-| Tests and CI | 🛠 Not built |
+| End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing and `orbit nodes discover`) |
+| Unit tests and CI | 🛠 Not built |
 
 ### How it works today
 
@@ -254,7 +255,7 @@ Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `
 - After a worker moves port, its own `node.port` in `worker.json` keeps the old value. The master gets the right port anyway.
 - `save()` writes the JSON file in place. It is not an atomic replace.
 - `orbitd` does not wait on the HTTP server's `WaitGroup`, so process exit can race server shutdown.
-- There are no tests.
+- Only the basic flow is tested (see [End-to-end tests](#end-to-end-tests)). There are no unit tests and no CI.
 
 ## Technology stack
 
@@ -301,8 +302,10 @@ orbit/
 │           ├── mdns/          # mDNS advertise until a master is found
 │           └── master/        # Reconcile with the master after a worker restart
 ├── dev/                       # Notes and todo
+├── e2e/                       # End-to-end tests, with their own Dockerfile and Compose file
 ├── Dockerfile          # Linux Go workspace image
 ├── docker-compose.yml  # Mounts this repo into that workspace
+├── Makefile            # make build, make e2e
 ├── go.mod
 └── README.md
 ```
@@ -351,7 +354,13 @@ The first `up --build` pulls the Go image and installs packages; later starts re
 
 ### Build (host or container)
 
-The two binaries build independently:
+Build both binaries into `bin/`:
+
+```sh
+make build
+```
+
+Or build them independently:
 
 ```sh
 go build -o bin/orbit  ./cmd/orbit
@@ -463,7 +472,27 @@ go vet ./...
 go test ./...
 ```
 
-`go test ./...` currently has no tests to run.
+There are no unit tests yet, and `go test ./...` skips the end-to-end tests below, because they need the `e2e` build tag.
+
+### End-to-end tests
+
+These tests only check the basic flow. They are there to make sure later changes don't break it: the daemons start, the master and workers pair, the master's store keeps the nodes, and the CLI can read them. They are not meant to cover every case. Proper unit tests aren't needed at this stage and can come later.
+
+With Docker running, from the repository root on the host:
+
+```sh
+make e2e                        # build, then run every e2e test
+make e2e run=TestWorkersPair    # build, then run one test
+```
+
+Each test starts real `orbitd` daemons in Docker (1 master and 3 workers), runs the real `orbit` CLI inside the master's container, and removes the containers at the end. The daemons run on Linux, so this also works from macOS.
+
+| Test | What it checks |
+|---|---|
+| `TestWorkersPair` | The master finds and pairs with all 3 workers, and they show as `ONLINE` |
+| `TestDiscoverNewWorkers` | 2 workers added later are unknown until `orbit nodes discover` runs; then all 5 are `ONLINE` |
+
+To add a test, create a `*_test.go` file in `e2e/` that starts with `//go:build e2e`, and call `startContainer(t)` first.
 
 ## Roadmap
 
