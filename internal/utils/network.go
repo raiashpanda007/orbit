@@ -116,13 +116,13 @@ func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemE
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
-	childCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
-	defer cancel()
 
 	select {
 	case <-rootCtx.Done():
 	case <-quit:
 	}
+	childCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
+	defer cancel()
 	log.Info("CLOSING SERVER AT ", "SOCKFILEPATH", sockFilePath)
 	err = server.Shutdown(childCtx)
 	if err != nil {
