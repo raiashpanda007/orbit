@@ -291,6 +291,7 @@ orbit/
 │   ├── types/                 # Node, store (payloads, update helpers) and HTTP response types
 │   ├── utils/                 # HTTP server on a given/random port, JSON responses, ping loop
 │   └── daemon/
+│       ├── daemon.go          # Daemon: role, root ctx + cancel, store, log, sysErr; passed everywhere
 │       ├── master/
 │       │   ├── controllers/   # /node (POST, PUT), /master/ping, /master
 │       │   ├── routes/

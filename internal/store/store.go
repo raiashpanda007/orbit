@@ -1,16 +1,15 @@
 package store
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/moby/moby/v2/pkg/namesgenerator"
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	master_routes "github.com/raiashpanda007/orbit/internal/daemon/master/routes"
 	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	worker_master_com "github.com/raiashpanda007/orbit/internal/daemon/worker/master"
@@ -28,10 +27,10 @@ func decodeStore(rawBytes []byte, store *types.STORE) error {
 	err := json.Unmarshal(rawBytes, &store.STORE_INFO)
 	return err
 }
-func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *system_error.SystemError, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) (*types.STORE, bool) {
-	rawData, flag, err := GetSavedStore(role)
+func InitStore(daemonState *daemon.Daemon, discoverChan chan<- bool, pingInputMsgChan chan types.PingChannelType) (*types.STORE, bool) {
+	rawData, flag, err := GetSavedStore(daemonState.Role)
 	if err != nil {
-		sysError.NewError(ctx, "Unable to read store data", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "Unable to read store data", 3, err)
 		return nil, false
 	}
 	// NO SAVED STORE
@@ -42,13 +41,14 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		store := &types.STORE{
 			STORE_INFO: types.STORE_INFO{
 				ID:   uuid.New().String(),
-				ROLE: role,
+				ROLE: daemonState.Role,
 				NAME: namesgenerator.GetRandomName(0),
 			},
 			PINGING_CHANNEL: pingInputMsgChan,
 		}
+		daemonState.Store = store // before the server starts: its handlers read daemonState.Store
 		// Create a new store
-		if role == "master" {
+		if daemonState.Role == "master" {
 			nodes := []types.NODE{}
 			masterPayload := types.MASTER_STORE_PAYLOAD{
 				Nodes: nodes,
@@ -56,17 +56,17 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 
 			// assign store master payload
 			if err := store.EncodePayload(masterPayload); err != nil {
-				sysError.NewError(ctx, "INVALID JSON", 3, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "INVALID JSON", 3, err)
 				return nil, false
 			}
 
 			wg := &sync.WaitGroup{}
 
-			port := utils.StartRandomPortServer(ctx, wg, sysError, log, master_routes.MasterWorkerRouter(store, sysError, log))
+			port := utils.StartRandomPortServer(daemonState, wg, master_routes.MasterWorkerRouter(daemonState))
 
 			err = store.AddPort(port)
 			if err != nil {
-				sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", 3, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO UPDATE THE PORT", 3, err)
 				return nil, false
 			}
 
@@ -75,7 +75,7 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 			// Start server on the PORT
 
 			wg := &sync.WaitGroup{}
-			port := utils.StartRandomPortServer(ctx, wg, sysError, log, worker_routes.WorkerMaster(store, log, sysError, discoverChan))
+			port := utils.StartRandomPortServer(daemonState, wg, worker_routes.WorkerMaster(daemonState, discoverChan))
 
 			info := store.GetInfo()
 
@@ -103,12 +103,12 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 
 			// Before AddPort, so the saved worker.json has the payload.
 			if err := store.EncodePayload(workerPayload); err != nil {
-				sysError.NewError(ctx, "INVALID JSON", 3, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "INVALID JSON", 3, err)
 				return nil, false
 			}
 
 			if err := store.AddPort(port); err != nil {
-				sysError.NewError(ctx, "UNABLE TO START SERVER WORKER MASTER ", 3, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO START SERVER WORKER MASTER ", 3, err)
 				return nil, false
 			}
 
@@ -121,68 +121,69 @@ func InitStore(ctx context.Context, role string, log *slog.Logger, sysError *sys
 		}
 		err := decodeStore(rawData, store)
 		if err != nil {
-			sysError.NewError(ctx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
+			daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO READ THE SAVED DATA PLEASE", 3, err)
 			return nil, false
 		}
+		daemonState.Store = store // before the server starts: its handlers read daemonState.Store
 		// Saved statuses are stale after downtime; reconcile and pings set the real ones.
 		if err := store.ResetStatuses(); err != nil {
-			sysError.NewError(ctx, "UNABLE TO RESET SAVED STATUSES", system_error.ErrFatal, err)
+			daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO RESET SAVED STATUSES", system_error.ErrFatal, err)
 			return nil, false
 		}
 		// TODO: try to start server on same port and then do further.
 		if store.GetInfo().ROLE == "master" {
 			wg := &sync.WaitGroup{}
-			router := master_routes.MasterWorkerRouter(store, sysError, log)
+			router := master_routes.MasterWorkerRouter(daemonState)
 			savedPort := store.GetInfo().NETWORK_PORT
 
-			port, err := utils.StartServerOnPort(ctx, wg, sysError, log, router, savedPort)
+			port, err := utils.StartServerOnPort(daemonState, wg, router, savedPort)
 			if errors.Is(err, utils.ErrPortInUse) {
-				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
-				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
+				daemonState.Log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
+				port = utils.StartRandomPortServer(daemonState, wg, router)
 				if port == 0 {
 					return nil, false
 				}
 			} else if err != nil {
-				sysError.NewError(ctx, "UNABLE TO START MASTER SERVER", system_error.ErrFatal, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO START MASTER SERVER", system_error.ErrFatal, err)
 				return nil, false
 			}
 
 			// Save only if the port changed (busy fallback, or no saved port).
 			if port != savedPort {
 				if err := store.AddPort(port); err != nil {
-					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
+					daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
 					return nil, false
 				}
 			}
 
-			master_worker_com.RetryWithWorkers(ctx, log, *sysError, store, pingInputMsgChan)
+			master_worker_com.RetryWithWorkers(daemonState, pingInputMsgChan)
 		} else {
 			wg := &sync.WaitGroup{}
-			router := worker_routes.WorkerMaster(store, log, sysError, discoverChan)
+			router := worker_routes.WorkerMaster(daemonState, discoverChan)
 			savedPort := store.GetInfo().NETWORK_PORT
 
-			port, err := utils.StartServerOnPort(ctx, wg, sysError, log, router, savedPort)
+			port, err := utils.StartServerOnPort(daemonState, wg, router, savedPort)
 			if errors.Is(err, utils.ErrPortInUse) {
-				log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
-				port = utils.StartRandomPortServer(ctx, wg, sysError, log, router)
+				daemonState.Log.Warn("SAVED PORT IN USE, MOVING TO RANDOM PORT", "port", savedPort)
+				port = utils.StartRandomPortServer(daemonState, wg, router)
 				if port == 0 {
 					return nil, false
 				}
 			} else if err != nil {
-				sysError.NewError(ctx, "UNABLE TO START WORKER SERVER", system_error.ErrFatal, err)
+				daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO START WORKER SERVER", system_error.ErrFatal, err)
 				return nil, false
 			}
 
 			// Save only if the port changed (busy fallback, or no saved port).
 			if port != savedPort {
 				if err := store.AddPort(port); err != nil {
-					sysError.NewError(ctx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
+					daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO UPDATE THE PORT", system_error.ErrFatal, err)
 					return nil, false
 				}
 			}
 
 			// Server is up on the final port, so tell the saved master where we are.
-			worker_master_com.RetryWithMaster(ctx, log, *sysError, store, &http.Client{Timeout: 10 * time.Second}, pingInputMsgChan)
+			worker_master_com.RetryWithMaster(daemonState, &http.Client{Timeout: 10 * time.Second}, pingInputMsgChan)
 		}
 
 		return store, true

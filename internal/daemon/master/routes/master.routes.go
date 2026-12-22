@@ -1,14 +1,10 @@
 package master_routes
 
 import (
-	"context"
-	"log/slog"
-
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	master_controllers "github.com/raiashpanda007/orbit/internal/daemon/master/controllers"
-	system_error "github.com/raiashpanda007/orbit/internal/error"
-	"github.com/raiashpanda007/orbit/internal/types"
 )
 
 func setNewChiRouter() chi.Router {
@@ -18,8 +14,8 @@ func setNewChiRouter() chi.Router {
 
 	return r
 }
-func MasterWorkerRouter(store *types.STORE, sysError *system_error.SystemError, log *slog.Logger) chi.Router {
-	ctrl := master_controllers.StartMasterWorkerController(store, sysError, log)
+func MasterWorkerRouter(daemonState *daemon.Daemon) chi.Router {
+	ctrl := master_controllers.StartMasterWorkerController(daemonState)
 	router := setNewChiRouter()
 
 	router.Post("/node", ctrl.SaveNode)
@@ -30,8 +26,8 @@ func MasterWorkerRouter(store *types.STORE, sysError *system_error.SystemError, 
 	return router
 }
 
-func MasterCliWorkerRouter(store *types.STORE, sysError *system_error.SystemError, log *slog.Logger) chi.Router {
-	ctrl := master_controllers.InitMasterCLIController(store, sysError, log, context.Background())
+func MasterCliWorkerRouter(daemonState *daemon.Daemon) chi.Router {
+	ctrl := master_controllers.InitMasterCLIController(daemonState)
 
 	router := setNewChiRouter()
 	router.Get("/master", ctrl.GetMasterInfo)
