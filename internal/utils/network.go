@@ -3,7 +3,6 @@ package utils
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 )
 
@@ -23,10 +23,10 @@ const serverShutdownTimeout = 5 * time.Second
 // ErrPortInUse: the asked port is already taken; the caller decides what to do.
 var ErrPortInUse = errors.New("port already in use")
 
-func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router) (port int) {
-	port, err := StartServerOnPort(ctx, wg, sysError, log, router, 0)
+func StartRandomPortServer(daemonState *daemon.Daemon, wg *sync.WaitGroup, router chi.Router) (port int) {
+	port, err := StartServerOnPort(daemonState, wg, router, 0)
 	if err != nil {
-		sysError.NewError(ctx, "listen on random port", system_error.ErrFatal, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "listen on random port", system_error.ErrFatal, err)
 		return 0
 	}
 	return port
@@ -34,7 +34,7 @@ func StartRandomPortServer(ctx context.Context, wg *sync.WaitGroup, sysError *sy
 
 // StartServerOnPort serves router on the given port; port 0 picks a random free port.
 // Returns ErrPortInUse if the port is taken, any other listen error as is.
-func StartServerOnPort(ctx context.Context, wg *sync.WaitGroup, sysError *system_error.SystemError, log *slog.Logger, router chi.Router, port int) (int, error) {
+func StartServerOnPort(daemonState *daemon.Daemon, wg *sync.WaitGroup, router chi.Router, port int) (int, error) {
 	listener, err := net.Listen("tcp", ":"+strconv.Itoa(port))
 	if err != nil {
 		if errors.Is(err, syscall.EADDRINUSE) {
@@ -47,44 +47,44 @@ func StartServerOnPort(ctx context.Context, wg *sync.WaitGroup, sysError *system
 	server := &http.Server{
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
+		BaseContext:       func(net.Listener) context.Context { return daemonState.RootCtx },
 	}
 
 	wg.Go(func() {
 		err := server.Serve(listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			sysError.NewError(ctx, "http server stopped unexpectedly", system_error.ErrFatal, err)
+			daemonState.SysErr.NewError(daemonState.RootCtx, "http server stopped unexpectedly", system_error.ErrFatal, err)
 		}
 	})
 
 	wg.Go(func() {
-		<-ctx.Done()
+		<-daemonState.RootCtx.Done()
 
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serverShutdownTimeout)
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(daemonState.RootCtx), serverShutdownTimeout)
 		defer cancel()
 
 		if err := server.Shutdown(shutdownCtx); err != nil {
-			log.Warn("http server did not shut down in time, closing", "port", port, "err", err)
+			daemonState.Log.Warn("http server did not shut down in time, closing", "port", port, "err", err)
 			_ = server.Close()
 		}
-		log.Info("http server stopped", "port", port)
+		daemonState.Log.Info("http server stopped", "port", port)
 	})
 
-	log.Info("http server listening", "port", port)
+	daemonState.Log.Info("http server listening", "port", port)
 	return port, nil
 }
 
-func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemError, log *slog.Logger, router chi.Router, sockFilePath string) {
+func StartServerOnSockFile(daemonState *daemon.Daemon, router chi.Router, sockFilePath string) {
 
 	home, err := os.UserHomeDir()
 	if err != nil {
-		sysErr.NewError(rootCtx, "CAN'T READ HOME DIR", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "CAN'T READ HOME DIR", 3, err)
 		return
 	}
 	sockFilePath = filepath.Join(home, sockFilePath)
 	err = os.Remove(sockFilePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		sysErr.NewError(rootCtx, "UNABLE TO DELETE OLD SOCKET FILE", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO DELETE OLD SOCKET FILE", 3, err)
 		return
 	}
 
@@ -93,7 +93,7 @@ func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemE
 	listener, err := net.Listen("unix", sockFilePath)
 
 	if err != nil {
-		sysErr.NewError(rootCtx, "UNABLE TO START SOCKET SERVER", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO START SOCKET SERVER", 3, err)
 		return
 	}
 
@@ -104,10 +104,10 @@ func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemE
 	}
 
 	go func() {
-		log.Info("STARTING SOCK SERVER", "socket file path :", sockFilePath)
+		daemonState.Log.Info("STARTING SOCK SERVER", "socket file path :", sockFilePath)
 		err := server.Serve(listener)
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			sysErr.NewError(rootCtx, "unable to serve socket file server", 3, err)
+			daemonState.SysErr.NewError(daemonState.RootCtx, "unable to serve socket file server", 3, err)
 			return
 		}
 
@@ -118,17 +118,17 @@ func StartServerOnSockFile(rootCtx context.Context, sysErr *system_error.SystemE
 	defer signal.Stop(quit)
 
 	select {
-	case <-rootCtx.Done():
+	case <-daemonState.RootCtx.Done():
 	case <-quit:
 	}
 	childCtx, cancel := context.WithTimeout(context.Background(), serverShutdownTimeout)
 	defer cancel()
-	log.Info("CLOSING SERVER AT ", "SOCKFILEPATH", sockFilePath)
+	daemonState.Log.Info("CLOSING SERVER AT ", "SOCKFILEPATH", sockFilePath)
 	err = server.Shutdown(childCtx)
 	if err != nil {
-		log.Error("SERVER SHUTDOWN FAILED", "error", err)
+		daemonState.Log.Error("SERVER SHUTDOWN FAILED", "error", err)
 		if closeErr := server.Close(); closeErr != nil {
-			sysErr.NewError(rootCtx, "UNABLE TO CLOSE SOCKET SERVER", 3, closeErr)
+			daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO CLOSE SOCKET SERVER", 3, closeErr)
 		}
 	}
 }

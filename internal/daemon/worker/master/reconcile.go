@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
 )
@@ -45,22 +45,22 @@ func sendNode(ctx context.Context, client *http.Client, method, endpoint string,
 
 // RetryWithMaster sends this worker's latest NODE to the saved master (PUT /node).
 // If the master no longer has it (404), it adds it again (POST /node).
-func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_error.SystemError, store *types.STORE, client *http.Client, pingInputMsgChan chan types.PingChannelType) {
-	if store.GetInfo().ROLE != "worker" {
-		sysErr.NewError(rootCtx, "MASTER CAN'T RETRY ON  IT SELF", 3, errors.New("MASTER CAN'T RETRY ON  IT SELF"))
+func RetryWithMaster(daemonState *daemon.Daemon, client *http.Client, pingInputMsgChan chan types.PingChannelType) {
+	if daemonState.Store.GetInfo().ROLE != "worker" {
+		daemonState.SysErr.NewError(daemonState.RootCtx, "MASTER CAN'T RETRY ON  IT SELF", 3, errors.New("MASTER CAN'T RETRY ON  IT SELF"))
 		return
 	}
 
-	payload, err := store.WorkerPayload()
+	payload, err := daemonState.Store.WorkerPayload()
 	if err != nil {
-		sysErr.NewError(rootCtx, "INVALID JSON SAVED", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "INVALID JSON SAVED", 3, err)
 		return
 	}
 
 	masterInfo := payload.MasterInfo
 	// Never paired: nothing to retry, mDNS discovery handles it.
 	if masterInfo.ID == "" {
-		log.Info("NO SAVED MASTER, WAITING FOR DISCOVERY")
+		daemonState.Log.Info("NO SAVED MASTER, WAITING FOR DISCOVERY")
 		return
 	}
 
@@ -76,20 +76,20 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 
 	// The running server's port is the truth; Node.PORT may still hold the old one.
 	node := payload.Node
-	node.PORT = store.GetInfo().NETWORK_PORT
+	node.PORT = daemonState.Store.GetInfo().NETWORK_PORT
 
 	body, err := json.Marshal(node)
 	if err != nil {
-		sysErr.NewError(rootCtx, "UNABLE TO ENCODE NODE FOR MASTER", system_error.ErrInvalidData, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO ENCODE NODE FOR MASTER", system_error.ErrInvalidData, err)
 		return
 	}
 
 	masterInfoEndpoint := "http://" + net.JoinHostPort(masterInfo.IP, strconv.Itoa(masterInfo.NETWORK_PORT)) + "/node"
 
-	status, err := sendNode(rootCtx, client, http.MethodPut, masterInfoEndpoint, body)
+	status, err := sendNode(daemonState.RootCtx, client, http.MethodPut, masterInfoEndpoint, body)
 	if status == http.StatusNotFound {
 		// Master lost this node, so add it again.
-		status, err = sendNode(rootCtx, client, http.MethodPost, masterInfoEndpoint, body)
+		status, err = sendNode(daemonState.RootCtx, client, http.MethodPost, masterInfoEndpoint, body)
 		if err == nil && status != http.StatusCreated {
 			err = fmt.Errorf("unexpected status %d", status)
 		}
@@ -102,14 +102,14 @@ func RetryWithMaster(rootCtx context.Context, log *slog.Logger, sysErr system_er
 	if err == nil {
 		masterStatus = types.ONLINE
 	}
-	if statusErr := store.SetMasterStatus(masterStatus); statusErr != nil {
-		sysErr.NewError(rootCtx, "UNABLE TO SAVE MASTER STATUS", system_error.ErrInvalidData, statusErr)
+	if statusErr := daemonState.Store.SetMasterStatus(masterStatus); statusErr != nil {
+		daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO SAVE MASTER STATUS", system_error.ErrInvalidData, statusErr)
 	}
 
 	if err != nil {
-		sysErr.NewError(rootCtx, "MASTER DID NOT ANSWER", system_error.ErrNoResponse, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "MASTER DID NOT ANSWER", system_error.ErrNoResponse, err)
 		return
 	}
 
-	log.Info("MASTER RECONCILED", "masterId", masterInfo.ID, "ip", masterInfo.IP, "port", masterInfo.NETWORK_PORT, "nodePort", node.PORT)
+	daemonState.Log.Info("MASTER RECONCILED", "masterId", masterInfo.ID, "ip", masterInfo.IP, "port", masterInfo.NETWORK_PORT, "nodePort", node.PORT)
 }

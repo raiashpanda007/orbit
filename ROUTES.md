@@ -17,9 +17,9 @@ flowchart LR
 
 | Server | Transport | Address | Router |
 |---|---|---|---|
-| Master, for the CLI | HTTP over Unix socket | `~/.orbit/master.sock` | [`MasterCliWorkerRouter`](internal/daemon/master/routes/master.routes.go#L33) |
-| Master, for workers | HTTP over TCP | all interfaces, port saved in `~/.orbit/master.json` | [`MasterWorkerRouter`](internal/daemon/master/routes/master.routes.go#L21) |
-| Worker, for the master | HTTP over TCP | all interfaces, port saved in `~/.orbit/worker.json` | [`WorkerMaster`](internal/daemon/worker/routes/worker_master.routes.go#L12) |
+| Master, for the CLI | HTTP over Unix socket | `~/.orbit/master.sock` | [`MasterCliWorkerRouter`](internal/daemon/master/routes/master.routes.go#L29) |
+| Master, for workers | HTTP over TCP | all interfaces, port saved in `~/.orbit/master.json` | [`MasterWorkerRouter`](internal/daemon/master/routes/master.routes.go#L17) |
+| Worker, for the master | HTTP over TCP | all interfaces, port saved in `~/.orbit/worker.json` | [`WorkerMaster`](internal/daemon/worker/routes/worker_master.routes.go#L9) |
 | Worker, for the CLI | **none yet** | | [`InitWorkerCLI`](internal/daemon/worker/cli/worker.cli.go) is empty |
 
 The TCP port is random on first start. A restart reuses it, or takes a new random one if it is busy.
@@ -52,11 +52,11 @@ Notes:
 
 ### Delete node (new, not working yet)
 
-The route calls [`DeleteNode`](internal/daemon/master/controllers/master_cli.controller.go#L244) → [`STORE.DeleteNode`](internal/types/store.go#L524) → [`NODE.Delete`](internal/types/node.go#L76).
+The route calls [`DeleteNode`](internal/daemon/master/controllers/master_cli.controller.go#L235) → [`STORE.DeleteNode`](internal/types/store.go#L524) → [`NODE.Delete`](internal/types/node.go#L76).
 
 | # | Problem | Effect | How it was checked |
 |---|---|---|---|
-| 1 | The pattern is `"nodes/{nodeID}"`, without the leading `/` ([routes](internal/daemon/master/routes/master.routes.go#L42)) | `orbitd master` exits at startup with `chi: routing pattern must begin with '/'` | Run |
+| 1 | The pattern is `"nodes/{nodeID}"`, without the leading `/` ([routes](internal/daemon/master/routes/master.routes.go#L38)) | `orbitd master` exits at startup with `chi: routing pattern must begin with '/'` | Run |
 | 2 | `STORE.DeleteNode` holds `s.mu.Lock()` and then calls `MasterPayload()`, which takes `s.mu.RLock()` | The request hangs, and so does every later request that reads the store | Run, on a copy with problem 1 fixed |
 | 3 | `NODE.Delete` calls `DELETE /delete` on the worker, which the worker does not serve | The worker would answer 404 | Read from code |
 | 4 | Nothing removes the node from the master's store | The 206 reply says the node was deleted on the master, but it stays saved | Read from code |
@@ -72,7 +72,7 @@ The intended replies, once it runs:
 
 | Method and path | When the master calls it | Body | Success | Timeout |
 |---|---|---|---|---|
-| `POST /master` | Pairing, after mDNS finds the worker ([`AddNode`](internal/daemon/master/workers/client.go#L52)) | `{ id, name, ip, port }` of the master | 201 + the worker's node | 5 s |
+| `POST /master` | Pairing, after mDNS finds the worker ([`AddNode`](internal/daemon/master/workers/client.go#L45)) | `{ id, name, ip, port }` of the master | 201 + the worker's node | 5 s |
 | `POST /node` | Master restart, once per saved worker ([`reconcileNode`](internal/daemon/master/workers/reconcile.go#L24)) | same as above | 201 | 10 s |
 | `PUT /update` | `orbit nodes update` ([`sendNodeUpdate`](internal/types/store.go#L420)) | `{ name, totalCPU, totalMemory, totalStorage, metadata }` | 200 + node | 5 s |
 | `GET /worker/ping` | Every 5 s per worker | none | 200 | 2 s |
@@ -153,6 +153,6 @@ sequenceDiagram
 
 ## Known gaps
 
-- **Fallback `POST /node` saves the wrong IP** (found by reading the code, not run). The worker's node holds the placeholder `127.0.0.1`. `PUT /node` replaces it with the connection's IP, but [`SaveNode`](internal/daemon/master/controllers/master_worker.controller.go#L38) does not. So a node added through the 404 fallback is saved and pinged at `127.0.0.1`.
+- **Fallback `POST /node` saves the wrong IP** (found by reading the code, not run). The worker's node holds the placeholder `127.0.0.1`. `PUT /node` replaces it with the connection's IP, but [`SaveNode`](internal/daemon/master/controllers/master_worker.controller.go#L30) does not. So a node added through the 404 fallback is saved and pinged at `127.0.0.1`.
 - **No worker CLI.** `orbit` only dials `master.sock`. [`worker_cli.controller.go`](internal/daemon/worker/controllers/worker_cli.controller.go) declares `UpdateWorker`, `KillWorker`, `DeleteWorker` and `ShutDownWorker`, with no implementation or routes.
 - **Nodes still can't be removed.** See [Delete node](#delete-node-new-not-working-yet).

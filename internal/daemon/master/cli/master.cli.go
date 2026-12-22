@@ -1,20 +1,16 @@
 package master_cli
 
 import (
-	"context"
-	"log/slog"
-
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	master_routes "github.com/raiashpanda007/orbit/internal/daemon/master/routes"
-	system_error "github.com/raiashpanda007/orbit/internal/error"
-	"github.com/raiashpanda007/orbit/internal/types"
 	"github.com/raiashpanda007/orbit/internal/utils"
 )
 
 const MASTER_CLI_SOCKET_FILE_PATH string = ".orbit/master.sock"
 
-func InitMasterCLIService(rootCtx context.Context, sysErr *system_error.SystemError, log *slog.Logger, store *types.STORE) {
-	masterCliRouter := master_routes.MasterCliWorkerRouter(store, sysErr, log)
+func InitMasterCLIService(daemonState *daemon.Daemon) {
+	masterCliRouter := master_routes.MasterCliWorkerRouter(daemonState)
 
-	go utils.StartServerOnSockFile(rootCtx, sysErr, log, masterCliRouter, MASTER_CLI_SOCKET_FILE_PATH)
+	go utils.StartServerOnSockFile(daemonState, masterCliRouter, MASTER_CLI_SOCKET_FILE_PATH)
 
 }

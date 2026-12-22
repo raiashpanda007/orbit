@@ -1,15 +1,14 @@
 package master_controllers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	master_mdns "github.com/raiashpanda007/orbit/internal/daemon/master/mdns"
 	master_worker_com "github.com/raiashpanda007/orbit/internal/daemon/master/workers"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
@@ -123,33 +122,25 @@ func getNewNodeList(oldList, newList []types.NODE) []types.NODE {
 }
 
 type masterCliController struct {
-	store    *types.STORE
-	sysError *system_error.SystemError
-	log      *slog.Logger
-	rootCtx  context.Context
+	*daemon.Daemon
 }
 
-func InitMasterCLIController(store *types.STORE, sysError *system_error.SystemError, log *slog.Logger, rootCtx context.Context) MasterCLIcontroller {
-	return &masterCliController{
-		store:    store,
-		sysError: sysError,
-		log:      log,
-		rootCtx:  rootCtx,
-	}
+func InitMasterCLIController(daemonState *daemon.Daemon) MasterCLIcontroller {
+	return &masterCliController{Daemon: daemonState}
 }
 
 func (r *masterCliController) GetMasterInfo(res http.ResponseWriter, req *http.Request) {
-	r.log.Info("CLI GET MASTER INFO CALLED")
-	utils.SendSuccess(res, http.StatusOK, "MASTER STATUS", r.store.GetInfo())
+	r.Log.Info("CLI GET MASTER INFO CALLED")
+	utils.SendSuccess(res, http.StatusOK, "MASTER STATUS", r.Store.GetInfo())
 	return
 }
 
 func (r *masterCliController) GetNode(res http.ResponseWriter, req *http.Request) {
 	var nodeId string = req.URL.Query().Get("id")
 
-	payload, err := r.store.MasterPayload()
+	payload, err := r.Store.MasterPayload()
 	if err != nil {
-		r.sysError.NewError(r.rootCtx, "UNABLE TO RETRIEVE NODE LIST", 2, err)
+		r.SysErr.NewError(r.RootCtx, "UNABLE TO RETRIEVE NODE LIST", 2, err)
 		utils.SendError(res, http.StatusInternalServerError, "Unable to read nodes list", err)
 	}
 	if nodeId != "" {
@@ -190,7 +181,7 @@ func (r *masterCliController) UpdateNode(res http.ResponseWriter, req *http.Requ
 	}
 
 	// The worker gets the edit first; the master saves only if the worker accepts it.
-	updated, err := r.store.EditNode(req.Context(), nodeId, newNodeData.updateNode)
+	updated, err := r.Store.EditNode(req.Context(), nodeId, newNodeData.updateNode)
 	switch {
 	case err == nil:
 	case errors.Is(err, types.ErrNodeNotFound):
@@ -200,37 +191,37 @@ func (r *masterCliController) UpdateNode(res http.ResponseWriter, req *http.Requ
 		utils.SendError(res, http.StatusBadRequest, "invalid node update", err)
 		return
 	case errors.Is(err, types.ErrWorkerUpdate):
-		r.sysError.NewError(r.rootCtx, "WORKER DID NOT ACCEPT NODE UPDATE", system_error.ErrNoResponse, err)
+		r.SysErr.NewError(r.RootCtx, "WORKER DID NOT ACCEPT NODE UPDATE", system_error.ErrNoResponse, err)
 		utils.SendError(res, http.StatusBadGateway, "worker did not accept the update, nothing saved", err)
 		return
 	default:
-		r.sysError.NewError(r.rootCtx, "UNABLE TO UPDATE NODE", system_error.ErrInvalidData, err)
+		r.SysErr.NewError(r.RootCtx, "UNABLE TO UPDATE NODE", system_error.ErrInvalidData, err)
 		utils.SendError(res, http.StatusInternalServerError, "unable to update node", err)
 		return
 	}
 
-	r.log.Info("NODE UPDATED FROM CLI", "id", nodeId)
+	r.Log.Info("NODE UPDATED FROM CLI", "id", nodeId)
 	utils.SendSuccess(res, http.StatusOK, "Node updated", updated)
 }
 
 func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.Request) {
-	oldMasterPayload, err := r.store.MasterPayload()
+	oldMasterPayload, err := r.Store.MasterPayload()
 	if err != nil {
 		utils.SendError(res, http.StatusInternalServerError, "Internal server error", nil)
-		r.sysError.NewError(r.rootCtx, "Unable to load master store payload", 3, err)
+		r.SysErr.NewError(r.RootCtx, "Unable to load master store payload", 3, err)
 		return
 	}
 
-	masterWorkerManager := master_worker_com.InitWorkerManager(r.rootCtx, r.store, r.log, r.sysError)
+	masterWorkerManager := master_worker_com.InitWorkerManager(r.Daemon)
 	// THIS IS LEFT PURPOSE FULLY
-	master_mdns.Discover(req.Context(), r.log, r.sysError, masterWorkerManager)
+	master_mdns.Discover(req.Context(), r.Daemon, masterWorkerManager)
 	select {
 	case <-time.After(2 * time.Second):
 	case <-req.Context().Done():
 		return
 	}
 
-	newMasterPayload, err := r.store.MasterPayload()
+	newMasterPayload, err := r.Store.MasterPayload()
 	newList := getNewNodeList(oldMasterPayload.Nodes, newMasterPayload.Nodes)
 
 	if len(newList) != 0 {
@@ -244,7 +235,7 @@ func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.R
 func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Request) {
 	id := req.URL.Query().Get("id")
 
-	flag, err := r.store.DeleteNode(id)
+	flag, err := r.Store.DeleteNode(id)
 
 	if !flag {
 		if err != nil {

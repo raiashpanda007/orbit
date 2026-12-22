@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/raiashpanda007/orbit/internal/daemon"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
 )
@@ -21,11 +21,11 @@ type ErrorChan struct {
 	Status bool
 }
 
-func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, client *http.Client, body []byte, errorChn chan ErrorChan, inputMsgChan chan types.PingChannelType) {
+func reconcileNode(daemonState *daemon.Daemon, node types.NODE, client *http.Client, body []byte, errorChn chan ErrorChan, inputMsgChan chan types.PingChannelType) {
 
 	workerInfoEndpoint := "http://" + net.JoinHostPort(node.IP, strconv.Itoa(node.PORT)) + "/node"
 
-	childCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	childCtx, cancel := context.WithTimeout(daemonState.RootCtx, 10*time.Second)
 
 	defer cancel()
 
@@ -86,19 +86,19 @@ func reconcileNode(ctx context.Context, log *slog.Logger, node types.NODE, clien
 	inputMsgChan <- pingInputStruct
 }
 
-func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system_error.SystemError, store *types.STORE, inputPingChan chan types.PingChannelType) {
-	if store.GetInfo().ROLE != "master" {
-		sysError.NewError(rootCtx, "WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER", 3, errors.New("WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER"))
+func RetryWithWorkers(daemonState *daemon.Daemon, inputPingChan chan types.PingChannelType) {
+	if daemonState.Store.GetInfo().ROLE != "master" {
+		daemonState.SysErr.NewError(daemonState.RootCtx, "WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER", 3, errors.New("WORKER CAN'T RETRY ON OTHER WORKERS ONLY CAN CONNECT TO MASTER"))
 		return
 	}
 
 	// GET each nodes from the store ... then spin up on routine ..// for each connection ...r
 	var masterNode types.MASTER_STORE_PAYLOAD
 
-	err := json.Unmarshal([]byte(store.GetInfo().PAYLOAD), &masterNode)
+	err := json.Unmarshal([]byte(daemonState.Store.GetInfo().PAYLOAD), &masterNode)
 
 	if err != nil {
-		sysError.NewError(rootCtx, "Unable to jsonify saved data ", 3, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "Unable to jsonify saved data ", 3, err)
 		return
 	}
 
@@ -107,7 +107,7 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 	}
 
 	// Send the master's current details so workers save its latest port.
-	info := store.GetInfo()
+	info := daemonState.Store.GetInfo()
 	masterInfo := types.MASTER_NODE_INFO{
 		ID:           info.ID,
 		NAME:         info.NAME,
@@ -116,20 +116,20 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 	}
 	body, err := json.Marshal(masterInfo)
 	if err != nil {
-		sysError.NewError(rootCtx, "UNABLE TO ENCODE MASTER INFO FOR WORKERS", system_error.ErrInvalidData, err)
+		daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO ENCODE MASTER INFO FOR WORKERS", system_error.ErrInvalidData, err)
 		return
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	errorChan := make(chan ErrorChan, len(masterNode.Nodes))
 	for _, node := range masterNode.Nodes {
-		go reconcileNode(rootCtx, log, node, client, body, errorChan, inputPingChan)
+		go reconcileNode(daemonState, node, client, body, errorChan, inputPingChan)
 	}
 
 	// Wait for every node, not just the first.
 	for range masterNode.Nodes {
 		select {
-		case <-rootCtx.Done():
+		case <-daemonState.RootCtx.Done():
 			return
 		case result := <-errorChan:
 			// One failed contact is NO_RESP; the pinger decides OFFLINE.
@@ -137,11 +137,11 @@ func RetryWithWorkers(rootCtx context.Context, log *slog.Logger, sysError system
 			if result.Err == nil && result.Status {
 				status = types.ONLINE
 			}
-			if err := store.SetNodeStatus(result.Node.ID, status); err != nil {
-				sysError.NewError(rootCtx, "UNABLE TO SAVE NODE STATUS", system_error.ErrInvalidData, err)
+			if err := daemonState.Store.SetNodeStatus(result.Node.ID, status); err != nil {
+				daemonState.SysErr.NewError(daemonState.RootCtx, "UNABLE TO SAVE NODE STATUS", system_error.ErrInvalidData, err)
 			}
 
-			log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "status", status, "err", result.Err)
+			daemonState.Log.Info("NODE RECONCILED", "id", result.Node.ID, "ip", result.Node.IP, "port", result.Node.PORT, "status", status, "err", result.Err)
 		}
 	}
 }
