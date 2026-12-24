@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 )
 
+const ROOT_ORBIT_DIR string = ".orbit/"
+
 func SaveDisk(data []byte, path string) error {
 
 	dir := filepath.Dir(path)
@@ -49,4 +51,20 @@ func SaveDisk(data []byte, path string) error {
 	}
 
 	return nil
+}
+
+func CleanResource() error {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+
+	dirPath := filepath.Join(homeDir, ROOT_ORBIT_DIR)
+
+	err = os.RemoveAll(dirPath)
+	if err != nil {
+		return err
+	}
+	return nil
+
 }

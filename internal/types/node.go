@@ -74,9 +74,6 @@ func (s STATUS) IsValid() bool {
 }
 
 func (n *NODE) Delete() (bool, error) {
-	//TODO: build http client and send request ... and return flag .. to the system
-	// 5 sec context
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	endpoint := "http://" + net.JoinHostPort(n.IP, strconv.Itoa(n.PORT)) + "/delete"

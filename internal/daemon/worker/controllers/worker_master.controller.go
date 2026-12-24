@@ -2,10 +2,12 @@ package worker_controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 
 	"github.com/raiashpanda007/orbit/internal/daemon"
+	"github.com/raiashpanda007/orbit/internal/disk"
 	system_error "github.com/raiashpanda007/orbit/internal/error"
 	"github.com/raiashpanda007/orbit/internal/types"
 	"github.com/raiashpanda007/orbit/internal/utils"
@@ -15,6 +17,8 @@ type WorkerMasterControllerInterface interface {
 	SaveMasterInfo(res http.ResponseWriter, req *http.Request)
 	UpdateNode(res http.ResponseWriter, req *http.Request)
 	HealthCheck(res http.ResponseWriter, req *http.Request)
+	KillWorker(res http.ResponseWriter, req *http.Request)
+	DeleteWorker(res http.ResponseWriter, req *http.Request)
 }
 
 type workerController struct {
@@ -99,4 +103,21 @@ func (r *workerController) UpdateNode(res http.ResponseWriter, req *http.Request
 
 func (r *workerController) HealthCheck(res http.ResponseWriter, req *http.Request) {
 	utils.SendSuccess(res, http.StatusOK, "FINE", "")
+}
+
+func (r *workerController) KillWorker(res http.ResponseWriter, req *http.Request) {
+	utils.SendSuccess(res, http.StatusOK, "KILLED WORKER WITH ID "+r.Daemon.Store.GetInfo().ID, nil)
+	defer r.Daemon.RootCtxCancel(errors.New("MASTER KILLED WORKER"))
+}
+
+func (r *workerController) DeleteWorker(res http.ResponseWriter, req *http.Request) {
+	// TODO: delete store and all disk writes.
+	err := disk.CleanResource()
+	if err != nil {
+		utils.SendError(res, http.StatusInternalServerError, "CAN'T CLEAN UP DISK RESOURCE", err)
+		return
+	}
+	utils.SendSuccess(res, http.StatusCreated, "KILLED WORKER WITH ID "+r.Daemon.Store.GetInfo().ID, nil)
+	defer r.Daemon.RootCtxCancel(errors.New("MASTER KILLED WORKER"))
+
 }

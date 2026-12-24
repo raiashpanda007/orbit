@@ -522,13 +522,13 @@ func (s *STORE) AddMasterInfoForWorker(masterInfo MASTER_NODE_INFO) error {
 }
 
 func (s *STORE) DeleteNode(id string) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	masterPayload, err := s.MasterPayload()
 	if err != nil {
 		return false, err
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, node := range masterPayload.Nodes {
 		if id == node.ID {
 			return node.Delete()

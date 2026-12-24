@@ -26,7 +26,7 @@ func MasterWorkerRouter(daemonState *daemon.Daemon) chi.Router {
 	return router
 }
 
-func MasterCliWorkerRouter(daemonState *daemon.Daemon) chi.Router {
+func MasterCliRouter(daemonState *daemon.Daemon) chi.Router {
 	ctrl := master_controllers.InitMasterCLIController(daemonState)
 
 	router := setNewChiRouter()
@@ -35,6 +35,6 @@ func MasterCliWorkerRouter(daemonState *daemon.Daemon) chi.Router {
 	router.Get("/nodes/{nodeID}", ctrl.GetNode)
 	router.Put("/nodes/{nodeID}", ctrl.UpdateNode)
 	router.Post("/nodes/", ctrl.DiscoverNodes)
-	router.Delete("nodes/{nodeID}", ctrl.DeleteNode)
+	router.Delete("/nodes/{nodeID}", ctrl.DeleteNode)
 	return router
 }

@@ -9,7 +9,7 @@ import (
 const MASTER_CLI_SOCKET_FILE_PATH string = ".orbit/master.sock"
 
 func InitMasterCLIService(daemonState *daemon.Daemon) {
-	masterCliRouter := master_routes.MasterCliWorkerRouter(daemonState)
+	masterCliRouter := master_routes.MasterCliRouter(daemonState)
 
 	go utils.StartServerOnSockFile(daemonState, masterCliRouter, MASTER_CLI_SOCKET_FILE_PATH)
 
