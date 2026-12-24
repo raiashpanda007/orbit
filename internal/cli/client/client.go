@@ -79,7 +79,7 @@ type request struct {
 	timeout time.Duration
 }
 
-// do sends r and decodes the reply's data into out, which must be a pointer.
+// do sends r and decodes the reply's data into out: a pointer, or nil if there is no data to read.
 func (c *Client) do(ctx context.Context, r request, out any) error {
 	var body io.Reader
 	if r.body != nil {
@@ -118,7 +118,8 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 		}
 		return fmt.Errorf("unexpected reply from the master daemon (HTTP %d): %w", res.StatusCode, err)
 	}
-	if !reply.Success {
+	// 206 means only part of the work was done, even though the reply says success.
+	if !reply.Success || res.StatusCode == http.StatusPartialContent {
 		return &APIError{Status: res.StatusCode, Message: reply.Message, Detail: reply.Error}
 	}
 	return nil

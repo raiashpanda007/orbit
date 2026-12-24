@@ -19,6 +19,9 @@ type NodeNotFoundError struct{ ID string }
 
 func (e *NodeNotFoundError) Error() string { return fmt.Sprintf("node %q not found", e.ID) }
 
+// ErrDeleteNotConfirmed: the worker answered a delete, but didn't say it was done.
+var ErrDeleteNotConfirmed = errors.New("the worker didn't confirm the delete, it may still be running")
+
 // NodeUpdate is a node edit: a field left nil isn't sent, so it stays as it is.
 type NodeUpdate struct {
 	Name         *string  `json:"name,omitempty"`
@@ -74,6 +77,20 @@ func (c *Client) UpdateNode(ctx context.Context, id string, update NodeUpdate) (
 	var node types.NODE
 	err = c.do(ctx, request{method: http.MethodPut, path: nodePath(id), body: update, timeout: requestTimeout}, &node)
 	return node, nodeError(id, err)
+}
+
+// DeleteNode makes a node's worker wipe its data and stop.
+// id can be the start of the node's ID.
+func (c *Client) DeleteNode(ctx context.Context, id string) error {
+	id, err := c.fullNodeID(ctx, id)
+	if err != nil {
+		return err
+	}
+	err = c.do(ctx, request{method: http.MethodDelete, path: nodePath(id), timeout: requestTimeout}, nil)
+	if apiErr, ok := errors.AsType[*APIError](err); ok && apiErr.Status == http.StatusPartialContent {
+		return ErrDeleteNotConfirmed
+	}
+	return nodeError(id, err)
 }
 
 // DiscoverNodes makes the master look for workers and returns only the new ones.

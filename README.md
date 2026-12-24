@@ -106,7 +106,7 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; a removed node isn't un-pinged) |
-| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only; no node removal) |
+| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only; `delete` wipes and stops the worker, but the master still keeps the node) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
 | End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing and `orbit nodes discover`) |
@@ -378,6 +378,7 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 | `orbit nodes list [--status ONLINE]` | Lists the saved nodes |
 | `orbit nodes get <node-id>` | Shows one node in full |
 | `orbit nodes update <node-id> [flags]` | Changes a node's name, limits or metadata |
+| `orbit nodes delete <node-id> [--yes]` | Stops a node's worker and wipes its data |
 | `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
 
 `orbit nodes list` shows the first 8 characters of each node's ID, and `<node-id>` accepts any start of an ID that matches one node. `orbit nodes get` and `-o json` show the full ID.
@@ -395,6 +396,8 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 ./bin/orbit nodes update <node-id> --name build-box --memory 512MiB --metadata gpu,rack-1
 ./bin/orbit nodes list -o json | jq '.[].name'
 ```
+
+`orbit nodes delete` wipes the worker's data and stops it. This can't be undone, so it asks first; `--yes` (`-y`) skips the question and is required when there's no terminal, such as in a script. It takes one node at a time. The master doesn't remove the node from its list yet, so a deleted node still shows up, as `OFFLINE`. If the worker can't be reached, the command fails.
 
 Results go to stdout; progress and errors go to stderr, and an error exits 1. Global flags:
 

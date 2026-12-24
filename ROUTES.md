@@ -1,9 +1,7 @@
 # Orbit routes
 
 Every route the master and worker daemons serve, and who calls it.
-Written from `main` at `24ea056` plus uncommitted changes (2026-12-20).
-
-> **The master does not start with the current code.** The new `DELETE` route is registered without a leading `/`, so chi panics. See [Delete node](#delete-node-new-not-working-yet).
+Written from `main` at `24ea056` plus uncommitted changes (2026-12-20). The delete routes were updated from `d40fdf7` (2026-12-24).
 
 ## Overview
 
@@ -40,31 +38,31 @@ Every reply has this shape:
 | `GET /nodes/{nodeID}?id=` | `orbit nodes get <id>` | One node | node | 200, 404, 500 |
 | `PUT /nodes/{nodeID}?id=` | `orbit nodes update <id>` | Edits a node on the worker, then on the master | node | 200, 400, 404, 500, 502 |
 | `POST /nodes/` | `orbit nodes discover` | Browses mDNS, pairs with workers, returns the new ones. Takes about 12 s | `[node, ...]` | 200, 201, 500 |
-| `DELETE /nodes/{nodeID}?id=` | **none yet** | Meant to remove a node. **Not working yet**, see below | none | meant: 200, 206, 404, 500 |
+| `DELETE /nodes/{nodeID}?id=` | `orbit nodes delete <id>` | Wipes and stops the worker. The node stays in the master's store, see [below](#delete-node) | none | 200, 206, 404, 500 |
 
 Notes:
 
 - The handlers read the node ID from `?id=`, not from the path. The CLI sends both. Without `?id=`, `GET /nodes/{nodeID}` returns the whole list.
-- `get` and `update` call `GET /nodes` first, to turn a short ID into the full one.
+- `get`, `update` and `delete` call `GET /nodes` first, to turn a short ID into the full one.
 - `PUT` body: any of `name`, `totalCPU`, `totalMemory`, `totalStorage`, `metadata`. Other fields are rejected with 400. Each total must be at least 1 and at most the node's capacity.
 - `PUT` returns 502 if the worker does not accept the edit. The master then saves nothing.
 - `POST /nodes/` returns 200 when it finds new nodes and 201 when it finds none. The `message` text is wrong in both cases; the CLI ignores it.
 
-### Delete node (new, not working yet)
+### Delete node
 
-The route calls [`DeleteNode`](internal/daemon/master/controllers/master_cli.controller.go#L235) → [`STORE.DeleteNode`](internal/types/store.go#L524) → [`NODE.Delete`](internal/types/node.go#L76).
+The route calls [`DeleteNode`](internal/daemon/master/controllers/master_cli.controller.go#L235) → [`STORE.DeleteNode`](internal/types/store.go#L524) → [`NODE.Delete`](internal/types/node.go#L76) → the worker's `DELETE /delete`.
+
+The worker is wiped and stopped, but two problems are left on the master:
 
 | # | Problem | Effect | How it was checked |
 |---|---|---|---|
-| 1 | The pattern is `"nodes/{nodeID}"`, without the leading `/` ([routes](internal/daemon/master/routes/master.routes.go#L38)) | `orbitd master` exits at startup with `chi: routing pattern must begin with '/'` | Run |
-| 2 | `STORE.DeleteNode` holds `s.mu.Lock()` and then calls `MasterPayload()`, which takes `s.mu.RLock()` | The request hangs, and so does every later request that reads the store | Run, on a copy with problem 1 fixed |
-| 3 | `NODE.Delete` calls `DELETE /delete` on the worker, which the worker does not serve | The worker would answer 404 | Read from code |
-| 4 | Nothing removes the node from the master's store | The 206 reply says the node was deleted on the master, but it stays saved | Read from code |
+| 1 | Nothing removes the node from the master's store | A deleted node stays in `orbit nodes list` and goes `OFFLINE`; the 206 message says it was deleted on the master, but it wasn't | Run |
+| 2 | `STORE.DeleteNode` holds the store lock while it waits for the worker | With an unreachable worker, other requests that read the store wait up to 5 s | Run |
 
-The intended replies, once it runs:
+The replies:
 
 - 200: the worker answered `201`.
-- 206: the worker answered anything else.
+- 206: the worker answered anything else. The CLI reports this as an error.
 - 404: no node has this ID.
 - 500: the worker could not be reached, or the store could not be read.
 
@@ -76,7 +74,7 @@ The intended replies, once it runs:
 | `POST /node` | Master restart, once per saved worker ([`reconcileNode`](internal/daemon/master/workers/reconcile.go#L24)) | same as above | 201 | 10 s |
 | `PUT /update` | `orbit nodes update` ([`sendNodeUpdate`](internal/types/store.go#L420)) | `{ name, totalCPU, totalMemory, totalStorage, metadata }` | 200 + node | 5 s |
 | `GET /worker/ping` | Every 5 s per worker | none | 200 | 2 s |
-| `DELETE /delete` | Delete node. **Never sent yet, and the worker has no such route** | none | 201 | 5 s |
+| `DELETE /delete` | `orbit nodes delete` ([`NODE.Delete`](internal/types/node.go#L76)). The worker removes `~/.orbit`, replies and stops | none | 201 | 5 s |
 
 - `POST /master` and `POST /node` use the same handler, `SaveMasterInfo`. It saves the master, marks it `ONLINE`, stops mDNS and starts pinging the master. The master sends an empty `ip`, so the worker takes it from the connection.
 - `PUT /update` overwrites all five fields, so the body must be complete. Errors: 400 bad JSON, 500 save failed.
@@ -155,4 +153,4 @@ sequenceDiagram
 
 - **Fallback `POST /node` saves the wrong IP** (found by reading the code, not run). The worker's node holds the placeholder `127.0.0.1`. `PUT /node` replaces it with the connection's IP, but [`SaveNode`](internal/daemon/master/controllers/master_worker.controller.go#L30) does not. So a node added through the 404 fallback is saved and pinged at `127.0.0.1`.
 - **No worker CLI.** `orbit` only dials `master.sock`. [`worker_cli.controller.go`](internal/daemon/worker/controllers/worker_cli.controller.go) declares `UpdateWorker`, `KillWorker`, `DeleteWorker` and `ShutDownWorker`, with no implementation or routes.
-- **Nodes still can't be removed.** See [Delete node](#delete-node-new-not-working-yet).
+- **A deleted node stays in the master's store.** See [Delete node](#delete-node).

@@ -116,6 +116,9 @@ func hintFor(err error) string {
 	if errors.Is(err, client.ErrNotRunning) {
 		return `start it with "orbitd master"`
 	}
+	if errors.Is(err, ui.ErrNoTerminal) {
+		return "pass --yes to go ahead without being asked"
+	}
 	if _, ok := errors.AsType[*client.NodeNotFoundError](err); ok {
 		return `see the node ids with "orbit nodes list"`
 	}

@@ -2,7 +2,10 @@
 package ui
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,6 +64,44 @@ func (u *UI) Error(err error, hint string) {
 	}
 }
 
+// ErrNoTerminal: there is no one to answer a question.
+var ErrNoTerminal = errors.New("can't ask for confirmation without a terminal")
+
+// Confirm asks a yes/no question and reads the answer from in; anything but y or yes is a no.
+func (u *UI) Confirm(ctx context.Context, in io.Reader, question string) (bool, error) {
+	if !isTerminal(in) {
+		return false, ErrNoTerminal
+	}
+	fmt.Fprint(u.err, question+" [y/N] ")
+
+	type reply struct {
+		line string
+		err  error
+	}
+	// Read in the background, so Ctrl-C (which cancels ctx) isn't stuck behind the read.
+	replies := make(chan reply, 1)
+	go func() {
+		line, err := bufio.NewReader(in).ReadString('\n')
+		replies <- reply{line, err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		fmt.Fprintln(u.err)
+		return false, errors.New("cancelled")
+	case r := <-replies:
+		if r.err != nil {
+			fmt.Fprintln(u.err)
+			if errors.Is(r.err, io.EOF) {
+				return false, ErrNoTerminal
+			}
+			return false, fmt.Errorf("read the answer: %w", r.err)
+		}
+		answer := strings.ToLower(strings.TrimSpace(r.line))
+		return answer == "y" || answer == "yes", nil
+	}
+}
+
 func (u *UI) printJSON(v any) error {
 	enc := json.NewEncoder(u.out)
 	enc.SetIndent("", "  ")
@@ -95,7 +136,12 @@ func supportsColor(w io.Writer) bool {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}
-	file, ok := w.(*os.File)
+	return isTerminal(w)
+}
+
+// isTerminal reports whether stream, a reader or writer, is a terminal.
+func isTerminal(stream any) bool {
+	file, ok := stream.(*os.File)
 	if !ok {
 		return false
 	}

@@ -11,7 +11,7 @@ import (
 func NewNodes(app *App) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "nodes",
-		Short: "List, inspect, update and discover worker nodes",
+		Short: "List, inspect, update, delete and discover worker nodes",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return cmd.Help()
@@ -21,6 +21,7 @@ func NewNodes(app *App) *cobra.Command {
 		newNodesList(app),
 		newNodesGet(app),
 		newNodesUpdate(app),
+		newNodesDelete(app),
 		newNodesDiscover(app),
 	)
 	return cmd
