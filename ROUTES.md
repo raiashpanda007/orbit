@@ -1,13 +1,14 @@
 # Orbit routes
 
 Every route the master and worker daemons serve, and who calls it.
-Written from `main` at `24ea056` plus uncommitted changes (2026-12-20). The delete routes were updated from `d40fdf7` (2026-12-24).
+Written from `main` at `24ea056` plus uncommitted changes (2026-12-20). The delete routes were updated from `d40fdf7` (2026-12-24). The worker CLI routes were added from `97e23be` plus uncommitted changes (2026-12-25).
 
 ## Overview
 
 ```mermaid
 flowchart LR
   cli["orbit CLI"] -- "Unix socket<br/>~/.orbit/master.sock" --> M["orbitd master"]
+  cli -- "Unix socket<br/>~/.orbit/worker.sock" --> W
   M -- "POST /master<br/>POST /node<br/>PUT /update<br/>GET /worker/ping" --> W["orbitd worker"]
   W -- "PUT /node<br/>POST /node<br/>GET /master/ping" --> M
   W -. "mDNS _orbit._tcp" .-> M
@@ -18,7 +19,7 @@ flowchart LR
 | Master, for the CLI | HTTP over Unix socket | `~/.orbit/master.sock` | [`MasterCliWorkerRouter`](internal/daemon/master/routes/master.routes.go#L29) |
 | Master, for workers | HTTP over TCP | all interfaces, port saved in `~/.orbit/master.json` | [`MasterWorkerRouter`](internal/daemon/master/routes/master.routes.go#L17) |
 | Worker, for the master | HTTP over TCP | all interfaces, port saved in `~/.orbit/worker.json` | [`WorkerMaster`](internal/daemon/worker/routes/worker_master.routes.go#L9) |
-| Worker, for the CLI | **none yet** | | [`InitWorkerCLI`](internal/daemon/worker/cli/worker.cli.go) is empty |
+| Worker, for the CLI | HTTP over Unix socket | `~/.orbit/worker.sock` | [`WorkerCli`](internal/daemon/worker/routes/worker_cli.routes.go#L11) |
 
 The TCP port is random on first start. A restart reuses it, or takes a new random one if it is busy.
 No route has authentication, so any machine that can reach the port can call it.
@@ -66,6 +67,20 @@ The replies:
 - 206: the worker answered anything else. The CLI reports this as an error.
 - 404: no node has this ID.
 - 500: the worker could not be reached, or the store could not be read.
+
+## CLI → worker (Unix socket)
+
+| Method and path | CLI command | What it does | `data` | Status codes |
+|---|---|---|---|---|
+| `GET /node` | `orbit worker status` (and before `kill`, `shutdown`, `delete`) | This worker's node (port from the running server) and its saved master | `{ node, master }` | 200, 500 |
+| `PUT /node` | `orbit worker update` | Saves the edit on the worker, then sends the whole node to the master's `PUT /node` | node | 200, 206, 400, 500 |
+| `POST /node/kill` | `orbit worker kill` | Replies, then stops the daemon. Data is kept. Will also kill workloads once they exist | none | 200 |
+| `POST /node/shutdown` | `orbit worker shutdown` | Replies, then stops the daemon. Data is kept | none | 200 |
+| `DELETE /node` | `orbit worker delete` | Calls the master's `DELETE /node?id=`, removes `~/.orbit`, replies, then stops the daemon | none | 200, 206, 500 |
+
+- `PUT /node` body: same fields and rules as the master's `PUT /nodes/{nodeID}`. Not paired: 200 and the master is skipped. Master not reached: 206, and the edit stays on the worker.
+- `DELETE /node` returns 206 when the master didn't confirm. **The master has no `DELETE /node` route yet**, so a paired worker always gets 206 today (the master answers 405).
+- Kill, shutdown and delete flush the reply before they cancel the root context.
 
 ## Master → worker (TCP)
 
@@ -153,5 +168,5 @@ sequenceDiagram
 ## Known gaps
 
 - **Fallback `POST /node` saves the wrong IP** (found by reading the code, not run). The worker's node holds the placeholder `127.0.0.1`. `PUT /node` replaces it with the connection's IP, but [`SaveNode`](internal/daemon/master/controllers/master_worker.controller.go#L30) does not. So a node added through the 404 fallback is saved and pinged at `127.0.0.1`.
-- **No worker CLI.** `orbit` only dials `master.sock`. [`worker_cli.controller.go`](internal/daemon/worker/controllers/worker_cli.controller.go) declares `UpdateWorker`, `KillWorker`, `DeleteWorker` and `ShutDownWorker`, with no implementation or routes.
+- **`orbit worker delete` can't remove the node from the master.** The master has no route for it. It needs one that drops the node without calling the worker back (`STORE.MasterDeleteWorkerNode` calls `DELETE /delete` on the worker).
 - **A deleted node stays in the master's store.** See [Delete node](#delete-node).

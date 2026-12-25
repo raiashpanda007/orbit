@@ -59,7 +59,7 @@ func newRootCmd(g *globals, app *commands.App) *cobra.Command {
 		Short: "Manage the machines on your local network as one cloud",
 		Long: `Orbit connects machines on the same local network and manages them as
 one computing environment. A master node discovers and coordinates worker
-nodes; the orbit CLI talks to the orbitd master running on this machine.`,
+nodes; the orbit CLI talks to the orbitd master or worker running on this machine.`,
 		SilenceUsage:  true,
 		SilenceErrors: true, // Execute prints them, with a hint
 		Args:          cobra.NoArgs,
@@ -79,7 +79,7 @@ nodes; the orbit CLI talks to the orbitd master running on this machine.`,
 	flags.StringVar(&g.logOutput, "log-output", string(logger.OutputConsole), "log output: console, file, both")
 	flags.StringVar(&g.logFile, "log-file", defaultLogFile, "log file path, used when --log-output is file or both")
 
-	cmd.AddCommand(commands.NewStatus(app), commands.NewNodes(app))
+	cmd.AddCommand(commands.NewStatus(app), commands.NewNodes(app), commands.NewWorker(app))
 	return cmd
 }
 
@@ -108,6 +108,7 @@ func setup(cmd *cobra.Command, g *globals, app *commands.App) error {
 	log.Debug("logger ready", "log_level", g.logLevel, "log_output", output, "log_file", g.logFile)
 
 	app.Client = client.New(log.Logger)
+	app.Worker = client.NewWorker(log.Logger)
 	return nil
 }
 
@@ -115,6 +116,9 @@ func setup(cmd *cobra.Command, g *globals, app *commands.App) error {
 func hintFor(err error) string {
 	if errors.Is(err, client.ErrNotRunning) {
 		return `start it with "orbitd master"`
+	}
+	if errors.Is(err, client.ErrWorkerNotRunning) {
+		return `start it with "orbitd worker"`
 	}
 	if errors.Is(err, ui.ErrNoTerminal) {
 		return "pass --yes to go ahead without being asked"

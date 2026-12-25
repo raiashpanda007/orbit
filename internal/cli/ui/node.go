@@ -62,24 +62,57 @@ func (u *UI) Node(n types.NODE) error {
 		return u.printJSON(n)
 	}
 
-	metadata := "-"
-	if len(n.MetaData) > 0 {
-		metadata = strings.Join(n.MetaData, ", ")
-	}
 	details := u.section("Node", [][]cell{
 		textRow("Name", n.NAME),
 		textRow("ID", n.ID),
 		{text("Status"), statusCell(n.Status)},
 		textRow("Address", address(n)),
-		textRow("Metadata", metadata),
+		textRow("Metadata", metadataText(n)),
 	})
-	resources := u.section("Resources", [][]cell{
+	return u.print(details + "\n" + u.resources(n))
+}
+
+// Worker prints the worker on this machine and the master it is paired with.
+func (u *UI) Worker(p types.NODE_STORE_PAYLOAD) error {
+	if u.Format == FormatJSON {
+		return u.printJSON(p)
+	}
+
+	n, m := p.Node, p.MasterInfo
+	// The worker only knows a placeholder IP for itself, so only its port is shown.
+	details := u.section("Worker", [][]cell{
+		textRow("Name", n.NAME),
+		textRow("ID", n.ID),
+		textRow("Port", strconv.Itoa(n.PORT)),
+		textRow("Metadata", metadataText(n)),
+	})
+
+	masterRows := [][]cell{textRow("Not paired yet")}
+	if m.ID != "" {
+		masterRows = [][]cell{
+			textRow("Name", m.NAME),
+			textRow("ID", m.ID),
+			{text("Status"), statusCell(m.STATUS)},
+			textRow("Address", net.JoinHostPort(m.IP, strconv.Itoa(m.NETWORK_PORT))),
+		}
+	}
+	return u.print(details + "\n" + u.resources(n) + "\n" + u.section("Master", masterRows))
+}
+
+func (u *UI) resources(n types.NODE) string {
+	return u.section("Resources", [][]cell{
 		textRow("", "USED", "LIMIT", "CAPACITY"),
 		textRow("CPU", formatCPU(n.UsedCPU), formatCPU(n.TotalCPU), formatCPU(n.CapacityCPU)),
 		textRow("Memory", FormatSize(n.UsedMemory), FormatSize(n.TotalMemory), FormatSize(n.CapacityMemory)),
 		textRow("Storage", FormatSize(n.UsedStorage), FormatSize(n.TotalStorage), FormatSize(n.CapacityStorage)),
 	})
-	return u.print(details + "\n" + resources)
+}
+
+func metadataText(n types.NODE) string {
+	if len(n.MetaData) == 0 {
+		return "-"
+	}
+	return strings.Join(n.MetaData, ", ")
 }
 
 // Count writes "1 node", "2 nodes".

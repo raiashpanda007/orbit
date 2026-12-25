@@ -35,7 +35,7 @@ Every machine runs the Orbit daemon (`orbitd`) in one of two roles.
 
 Users interact with their local daemon through the `orbit` CLI. The daemon does the long-running work: discovery, networking, node management and the other background services.
 
-Today the CLI talks to the **master** on the same machine (see [Run the CLI](#run-the-cli)); a worker has no CLI server yet. The daemons do the rest:
+Today the CLI talks to the **master** or the **worker** on the same machine (see [Run the CLI](#run-the-cli)). The daemons do the rest:
 - `orbitd worker` advertises itself over mDNS.
 - `orbitd master` finds it and pairs with it.
 - After a restart, each side reloads its saved store, serves on its saved port (or a new one if that port is taken) and tells the other side where it is now.
@@ -106,7 +106,7 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; deleting a node stops its pings) |
-| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / kill / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only) |
+| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / kill / delete / discover` over `~/.orbit/master.sock`; `orbit worker status / update / kill / shutdown / delete` over `~/.orbit/worker.sock` | 🟡 Partial (`orbit worker delete` can't remove the node from the master yet) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
 | End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing, `orbit nodes discover` and `orbit nodes delete`) |
@@ -371,7 +371,9 @@ go build -o bin/orbitd ./cmd/orbitd
 
 ### Run the CLI
 
-The commands talk to the `orbitd master` running on the same machine, over `~/.orbit/master.sock`.
+`orbit status` and `orbit nodes` talk to the `orbitd master` running on the same machine, over `~/.orbit/master.sock`. `orbit worker` talks to the `orbitd worker` on the same machine, over `~/.orbit/worker.sock`.
+
+Every command, flag and exit code is explained in [COMMANDS.md](COMMANDS.md).
 
 | Command | What it does |
 |---|---|
@@ -382,6 +384,11 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 | `orbit nodes kill <node-id> [--yes]` | Stops a node's worker; its data and its place on the master are kept |
 | `orbit nodes delete <node-id> [--yes]` | Removes a node from the master, stops its worker and wipes its data |
 | `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
+| `orbit worker status` | Shows the worker on this machine and the master it is paired with |
+| `orbit worker update [flags]` | Changes this worker's name, limits or metadata (same flags as `orbit nodes update`) |
+| `orbit worker kill [--yes]` | Stops this worker and everything it runs; its data is kept. Nothing runs on a worker yet, so it's the same as `shutdown` today |
+| `orbit worker shutdown [--yes]` | Stops this worker; its data and its place on the master are kept |
+| `orbit worker delete [--yes]` | Tells the master to drop this worker, wipes `~/.orbit` on this machine and stops the worker |
 
 `orbit nodes list` shows the first 8 characters of each node's ID, and `<node-id>` accepts any start of an ID that matches one node. `orbit nodes get` and `-o json` show the full ID.
 
@@ -407,6 +414,10 @@ If the master can't stop the worker (it's down or unreachable, for example), the
 
 1. Stop `orbitd`.
 2. Delete `~/.orbit/worker.json`. A worker that still has it adds itself back to the master when it restarts.
+
+`orbit worker update` saves the change on the worker first, then sends the node to its master. If the master can't be reached, the change stays on the worker and reaches the master when the worker restarts.
+
+`orbit worker delete` wipes all of `~/.orbit`, including a master's data if a master also runs on this machine. The master has no route yet to drop a node on a worker's request, so a paired worker is wiped and stopped, and the command tells you to run `orbit nodes delete <id>` on the master's machine.
 
 Results go to stdout; progress and errors go to stderr, and an error exits 1. Global flags:
 
@@ -516,7 +527,7 @@ To add a test, create a `*_test.go` file in `e2e/` that starts with `//go:build 
 3. **Discovery and pairing**: worker advertises over mDNS, master finds and pairs with it. *(done; single 10 s browse window, stalls on macOS)*
 4. **Restart reconcile**: master and worker each tell the other their new address after a restart. *(done)*
 5. **Health**: periodic pings from the master to workers (and worker to master), up/down tracking, re-advertising when the master is lost. *(next)*
-6. **CLI ↔ daemon**: a local-only server in each daemon, plus the first real commands (`orbit status`, `orbit nodes`). *(done for the master; worker open)*
+6. **CLI ↔ daemon**: a local-only server in each daemon, plus the first real commands (`orbit status`, `orbit nodes`). *(done for the master and the worker)*
 7. **Node management**: removing nodes from the CLI; real resource reporting.
 8. **Workloads**: scheduling work onto workers.
 

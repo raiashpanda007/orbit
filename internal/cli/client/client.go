@@ -21,8 +21,11 @@ import (
 	"github.com/raiashpanda007/orbit/internal/types"
 )
 
-// masterSocketPath must match MASTER_CLI_SOCKET_FILE_PATH in internal/daemon/master/cli.
-const masterSocketPath = ".orbit/master.sock"
+// The socket paths must match MASTER_CLI_SOCKET_FILE_PATH and WORKER_CLI_SOCKET_FILE_PATH in internal/daemon.
+const (
+	masterSocketPath = ".orbit/master.sock"
+	workerSocketPath = ".orbit/worker.sock"
+)
 
 const (
 	requestTimeout  = 10 * time.Second // above the master's own 5 s wait for a worker
@@ -31,6 +34,9 @@ const (
 
 // ErrNotRunning: nothing is listening on the master's socket.
 var ErrNotRunning = errors.New("the master daemon isn't running on this machine")
+
+// ErrWorkerNotRunning: nothing is listening on the worker's socket.
+var ErrWorkerNotRunning = errors.New("the worker daemon isn't running on this machine")
 
 // APIError is an error reply from the daemon.
 type APIError struct {
@@ -54,22 +60,31 @@ func (e *APIError) Error() string {
 type Client struct {
 	http *http.Client
 	log  *slog.Logger
+	role string // the daemon it calls: "master" or "worker"
 }
 
 func New(log *slog.Logger) *Client {
+	return newClient(log, "master", masterSocketPath)
+}
+
+func newClient(log *slog.Logger, role, socketPath string) *Client {
 	return &Client{
-		http: &http.Client{Transport: &http.Transport{DialContext: dialMaster}},
+		http: &http.Client{Transport: &http.Transport{DialContext: dialSocket(socketPath)}},
 		log:  log,
+		role: role,
 	}
 }
 
-func dialMaster(ctx context.Context, _, _ string) (net.Conn, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, fmt.Errorf("find home directory: %w", err)
+// dialSocket connects to ~/socketPath, whatever host the request names.
+func dialSocket(socketPath string) func(ctx context.Context, _, _ string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("find home directory: %w", err)
+		}
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, "unix", filepath.Join(home, socketPath))
 	}
-	var dialer net.Dialer
-	return dialer.DialContext(ctx, "unix", filepath.Join(home, masterSocketPath))
 }
 
 type request struct {
@@ -93,7 +108,7 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 	reqCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
 
-	// The host is a placeholder: dialMaster always connects to the socket.
+	// The host is a placeholder: dialSocket always connects to the socket.
 	req, err := http.NewRequestWithContext(reqCtx, r.method, "http://orbit"+r.path, body)
 	if err != nil {
 		return err
@@ -105,7 +120,7 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 	start := time.Now()
 	res, err := c.http.Do(req)
 	if err != nil {
-		return requestError(ctx, r, err)
+		return c.requestError(ctx, r, err)
 	}
 	defer res.Body.Close()
 	c.log.Debug("daemon replied", "method", r.method, "path", r.path, "status", res.StatusCode, "took", time.Since(start))
@@ -114,9 +129,9 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 	reply := types.RESPONSE{Data: out}
 	if err := json.NewDecoder(res.Body).Decode(&reply); err != nil {
 		if reqCtx.Err() != nil {
-			return requestError(ctx, r, reqCtx.Err())
+			return c.requestError(ctx, r, reqCtx.Err())
 		}
-		return fmt.Errorf("unexpected reply from the master daemon (HTTP %d): %w", res.StatusCode, err)
+		return fmt.Errorf("unexpected reply from the %s daemon (HTTP %d): %w", c.role, res.StatusCode, err)
 	}
 	// 206 means only part of the work was done, even though the reply says success.
 	if !reply.Success || res.StatusCode == http.StatusPartialContent {
@@ -126,17 +141,20 @@ func (c *Client) do(ctx context.Context, r request, out any) error {
 }
 
 // requestError turns a failed request into a message without the internal URL.
-func requestError(ctx context.Context, r request, err error) error {
+func (c *Client) requestError(ctx context.Context, r request, err error) error {
 	switch {
 	case errors.Is(err, syscall.ENOENT), errors.Is(err, syscall.ECONNREFUSED):
+		if c.role == "worker" {
+			return ErrWorkerNotRunning
+		}
 		return ErrNotRunning
 	case ctx.Err() != nil:
 		return errors.New("cancelled")
 	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Errorf("the master daemon didn't answer within %s", r.timeout)
+		return fmt.Errorf("the %s daemon didn't answer within %s", c.role, r.timeout)
 	}
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		err = urlErr.Err
 	}
-	return fmt.Errorf("call the master daemon: %w", err)
+	return fmt.Errorf("call the %s daemon: %w", c.role, err)
 }

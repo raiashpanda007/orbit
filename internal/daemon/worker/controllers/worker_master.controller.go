@@ -21,20 +21,20 @@ type WorkerMasterControllerInterface interface {
 	DeleteWorker(res http.ResponseWriter, req *http.Request)
 }
 
-type workerController struct {
+type workerMasterController struct {
 	*daemon.Daemon
 	discoverChan chan<- bool
 }
 
 func MasterController(daemonState *daemon.Daemon, discoverChan chan<- bool) WorkerMasterControllerInterface {
-	return &workerController{
+	return &workerMasterController{
 		Daemon:       daemonState,
 		discoverChan: discoverChan,
 	}
 }
 
 // SaveMasterInfo saves the master's info, stops mDNS and replies with this worker's NODE.
-func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Request) {
+func (r *workerMasterController) SaveMasterInfo(res http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 
 	var masterInfo types.MASTER_NODE_INFO
@@ -79,7 +79,7 @@ func (r *workerController) SaveMasterInfo(res http.ResponseWriter, req *http.Req
 }
 
 // UpdateNode saves the master's CLI edit (name, Total*, metadata) onto this worker's NODE.
-func (r *workerController) UpdateNode(res http.ResponseWriter, req *http.Request) {
+func (r *workerMasterController) UpdateNode(res http.ResponseWriter, req *http.Request) {
 	ctx := req.Context()
 
 	// NODE_UPDATE has only the editable fields, so status/IP/port/capacity/used can't be changed here.
@@ -101,16 +101,16 @@ func (r *workerController) UpdateNode(res http.ResponseWriter, req *http.Request
 	utils.SendSuccess(res, http.StatusOK, "Node updated", node)
 }
 
-func (r *workerController) HealthCheck(res http.ResponseWriter, req *http.Request) {
+func (r *workerMasterController) HealthCheck(res http.ResponseWriter, req *http.Request) {
 	utils.SendSuccess(res, http.StatusOK, "FINE", "")
 }
 
-func (r *workerController) KillWorker(res http.ResponseWriter, req *http.Request) {
+func (r *workerMasterController) KillWorker(res http.ResponseWriter, req *http.Request) {
 	utils.SendSuccess(res, http.StatusOK, "KILLED WORKER WITH ID "+r.Daemon.Store.GetInfo().ID, nil)
 	defer r.Daemon.RootCtxCancel(errors.New("MASTER KILLED WORKER"))
 }
 
-func (r *workerController) DeleteWorker(res http.ResponseWriter, req *http.Request) {
+func (r *workerMasterController) DeleteWorker(res http.ResponseWriter, req *http.Request) {
 	// TODO: delete store and all disk writes.
 	err := disk.CleanResource()
 	if err != nil {
