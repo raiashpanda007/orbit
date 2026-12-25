@@ -134,7 +134,7 @@ func ProcessPingMessages(daemonState *daemon.Daemon, inputChn chan types.PingCha
 				if !ok {
 					continue // unknown id: nothing to remove
 				}
-				dev.routineChan <- true
+				// close, not send: a send waits for the pinger, which may be stuck on a full output channel.
 				close(dev.routineChan)
 				delete(devMap, msg.ID)
 				daemonState.Log.Info("PING STOPPED", "id", msg.ID)
@@ -184,10 +184,14 @@ func ProcessOutputMsgChan(daemonState *daemon.Daemon, outputChn chan types.Outpu
 			return
 		case msg := <-outputChn:
 			if daemonState.Role == "master" {
-				daemonState.Store.SetNodeStatus(msg.ID, msg.STATUS)
+				if err := daemonState.Store.SetNodeStatus(msg.ID, msg.STATUS); err != nil {
+					daemonState.Log.Warn("PING STATUS NOT SAVED", "id", msg.ID, "status", msg.STATUS, "err", err)
+				}
 			}
 			if daemonState.Role == "worker" {
-				daemonState.Store.SetMasterStatus(msg.STATUS)
+				if err := daemonState.Store.SetMasterStatus(msg.STATUS); err != nil {
+					daemonState.Log.Warn("PING STATUS NOT SAVED", "id", msg.ID, "status", msg.STATUS, "err", err)
+				}
 			}
 		}
 

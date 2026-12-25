@@ -240,7 +240,7 @@ func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Requ
 
 	if !flag {
 		if err != nil {
-			if err == types.ErrNodeNotFound {
+			if errors.Is(err, types.ErrNodeNotFound) {
 				utils.SendError(res, http.StatusNotFound, "No node found for id "+id, err)
 				return
 			}
@@ -258,7 +258,7 @@ func (r *masterCliController) KillNode(res http.ResponseWriter, req *http.Reques
 	id := req.URL.Query().Get("id")
 	err := r.Store.MasterKillWorkerNode(id)
 
-	if err == types.ErrNodeNotFound {
+	if errors.Is(err, types.ErrNodeNotFound) {
 		utils.SendError(res, http.StatusNotFound, "No node found for id "+id, err)
 		return
 	}

@@ -211,9 +211,27 @@ func (s *STORE) AddNodes(node NODE) error {
 }
 
 // SetNodeStatus sets a saved node's status and saves the store.
+// On OFFLINE it stops the node's pinger, after unlocking so the ping loop can't block the store.
 func (s *STORE) SetNodeStatus(id string, status STATUS) error {
+	node, err := s.setNodeStatus(id, status)
+	// node.ID is set once the status is in memory, even if the save failed.
+	if status == OFFLINE && node.ID != "" {
+		s.PINGING_CHANNEL <- PingChannelType{
+			ID:        node.ID,
+			IP:        node.IP,
+			NAME:      node.NAME,
+			PORT:      node.PORT,
+			ROLE:      "worker",
+			OPERATION: DELETE,
+		}
+	}
+	return err
+}
+
+// setNodeStatus does SetNodeStatus's store write under the lock and returns the changed node.
+func (s *STORE) setNodeStatus(id string, status STATUS) (NODE, error) {
 	if !status.IsValid() {
-		return fmt.Errorf("invalid node status %q", status)
+		return NODE{}, fmt.Errorf("invalid node status %q", status)
 	}
 
 	s.mu.Lock()
@@ -221,41 +239,23 @@ func (s *STORE) SetNodeStatus(id string, status STATUS) error {
 
 	decoded, err := s.decodePayload()
 	if err != nil {
-		return err
+		return NODE{}, err
 	}
 	payload, ok := decoded.(*MASTER_STORE_PAYLOAD)
 	if !ok {
-		return fmt.Errorf("store role %q cannot set node status", s.ROLE)
+		return NODE{}, fmt.Errorf("store role %q cannot set node status", s.ROLE)
 	}
 
-	var foundedNode *NODE
-	found := false
-	for i := range payload.Nodes {
-		foundedNode = &payload.Nodes[i]
-		if payload.Nodes[i].ID == id {
-			payload.Nodes[i].Status = status
-			found = true
-			break
-		}
+	i := slices.IndexFunc(payload.Nodes, func(n NODE) bool { return n.ID == id })
+	if i < 0 {
+		return NODE{}, fmt.Errorf("%w: %q", ErrNodeNotFound, id)
 	}
-	if !found {
-		return fmt.Errorf("node %q not found", id)
-	}
+	payload.Nodes[i].Status = status
 
 	if err := s.encodePayload(payload); err != nil {
-		return err
+		return NODE{}, err
 	}
-	if status == OFFLINE {
-		s.PINGING_CHANNEL <- PingChannelType{
-			ID:        foundedNode.ID,
-			IP:        foundedNode.IP,
-			NAME:      foundedNode.NAME,
-			ROLE:      "worker",
-			OPERATION: DELETE,
-		}
-	}
-
-	return s.save()
+	return payload.Nodes[i], s.save()
 }
 
 // SetMasterStatus sets the worker's saved master status and saves the store.
@@ -531,64 +531,76 @@ func (s *STORE) updateMasterPayloadWithoutLock(newPayload MASTER_STORE_PAYLOAD) 
 	return s.save()
 
 }
+
+// MasterDeleteWorkerNode asks the worker to delete itself, then removes the node from the master.
+// The bool is true if the worker confirmed. The node is removed even if the worker didn't answer.
 func (s *STORE) MasterDeleteWorkerNode(id string) (bool, error) {
-	masterPayload, err := s.MasterPayload()
+	node, err := s.masterNode(id)
 	if err != nil {
 		return false, err
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for idx, node := range masterPayload.Nodes {
-		if id == node.ID {
-			newNodesList := slices.Delete(masterPayload.Nodes, idx, idx+1)
-			newMasterPayload := MASTER_STORE_PAYLOAD{
-				Nodes: newNodesList,
-			}
+	// The worker call can take 5 s, so it runs without the store lock.
+	flag, _ := node.Delete()
 
-			flag, _ := node.Delete()
-			err = s.updateMasterPayloadWithoutLock(newMasterPayload)
-
-			if err != nil {
-				return false, err
-			}
-
-			s.PINGING_CHANNEL <- PingChannelType{
-				ID:        id,
-				NAME:      node.NAME,
-				IP:        node.IP,
-				PORT:      node.PORT,
-				ROLE:      "worker",
-				OPERATION: DELETE,
-			}
-
-			return flag, nil
-		}
+	if err := s.removeNode(id); err != nil {
+		return false, err
 	}
 
-	return false, ErrNodeNotFound
+	// Sent after unlocking, so a busy ping loop can't block the store.
+	s.PINGING_CHANNEL <- PingChannelType{
+		ID:        id,
+		NAME:      node.NAME,
+		IP:        node.IP,
+		PORT:      node.PORT,
+		ROLE:      "worker",
+		OPERATION: DELETE,
+	}
+
+	return flag, nil
 }
 
-func (s *STORE) MasterKillWorkerNode(id string) error {
-	masterPayload, err := s.MasterPayload()
+// removeNode drops node id from a fresh read of the payload and saves, so changes made meanwhile are kept.
+func (s *STORE) removeNode(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	payload, err := payloadAs[MASTER_STORE_PAYLOAD](s)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	newMasterPayload := masterPayload
-
-	for idx, node := range masterPayload.Nodes {
-		if id == node.ID {
-			err = node.MasterKill()
-			if err != nil {
-				return err
-			}
-			node.Status = OFFLINE
-			newMasterPayload.Nodes[idx] = node
-			return s.updateMasterPayloadWithoutLock(newMasterPayload)
-
-		}
+	i := slices.IndexFunc(payload.Nodes, func(n NODE) bool { return n.ID == id })
+	if i < 0 {
+		return ErrNodeNotFound // removed by another call meanwhile
 	}
-	return ErrNodeNotFound
+	payload.Nodes = slices.Delete(payload.Nodes, i, i+1)
+	return s.updateMasterPayloadWithoutLock(payload)
+}
+
+// MasterKillWorkerNode stops the worker's daemon, then marks it OFFLINE (which also stops its pinger).
+func (s *STORE) MasterKillWorkerNode(id string) error {
+	node, err := s.masterNode(id)
+	if err != nil {
+		return err
+	}
+
+	// The worker call can take 5 s, so it runs without the store lock.
+	if err := node.MasterKill(); err != nil {
+		return err
+	}
+
+	return s.SetNodeStatus(id, OFFLINE)
+}
+
+// masterNode returns a copy of saved node id, or ErrNodeNotFound.
+func (s *STORE) masterNode(id string) (NODE, error) {
+	payload, err := s.MasterPayload()
+	if err != nil {
+		return NODE{}, err
+	}
+	i := slices.IndexFunc(payload.Nodes, func(n NODE) bool { return n.ID == id })
+	if i < 0 {
+		return NODE{}, ErrNodeNotFound
+	}
+	return payload.Nodes[i], nil
 }
