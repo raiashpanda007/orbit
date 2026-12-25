@@ -12,9 +12,12 @@ import (
 // waitFor keeps checking until it's true, or fails the test.
 func waitFor(t *testing.T, what string, timeout time.Duration, check func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	t.Logf("waiting for %s", what)
+	start := time.Now()
+	deadline := start.Add(timeout)
 	for time.Now().Before(deadline) {
 		if check() {
+			t.Logf("done: %s (took %.1fs)", what, time.Since(start).Seconds())
 			return
 		}
 		time.Sleep(500 * time.Millisecond)
