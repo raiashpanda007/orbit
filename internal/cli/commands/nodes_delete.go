@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+
+	"github.com/raiashpanda007/orbit/internal/cli/client"
 )
 
 func newNodesDelete(app *App) *cobra.Command {
@@ -37,7 +39,13 @@ You are asked to confirm first, unless you pass --yes.`,
 				}
 			}
 
-			if err := app.Client.DeleteNode(cmd.Context(), node.ID); err != nil {
+			err = app.Client.DeleteNode(cmd.Context(), node.ID)
+			if errors.Is(err, client.ErrDeleteNotConfirmed) {
+				app.UI.Info(fmt.Sprintf(`Node %s was removed from the master, but the master couldn't stop its worker.
+Stop it yourself on the worker machine (%s): stop orbitd, then delete ~/.orbit/worker.json.`, node.NAME, node.IP))
+				return nil
+			}
+			if err != nil {
 				return err
 			}
 			app.UI.Success(fmt.Sprintf("Node %s deleted", node.NAME))

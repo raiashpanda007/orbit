@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -25,4 +26,23 @@ func waitFor(t *testing.T, what string, timeout time.Duration, check func() bool
 func onlineWorkers(t *testing.T) int {
 	t.Helper()
 	return strings.Count(docker(t, "exec", "orbit-master", "orbit", "nodes", "list"), "ONLINE")
+}
+
+// workerID reads a worker's node ID from the worker.json in its container.
+func workerID(t *testing.T, container string) string {
+	t.Helper()
+	var saved struct {
+		ID string `json:"id"`
+	}
+	out := docker(t, "exec", container, "cat", "/root/.orbit/worker.json")
+	if err := json.Unmarshal([]byte(out), &saved); err != nil || saved.ID == "" {
+		t.Fatalf("no worker id in %s: %v\n%s", container, err, out)
+	}
+	return saved.ID
+}
+
+// nodeListed says if the master still has the node with this ID.
+func nodeListed(t *testing.T, id string) bool {
+	t.Helper()
+	return strings.Contains(docker(t, "exec", "orbit-master", "orbit", "nodes", "list", "-o", "json"), id)
 }

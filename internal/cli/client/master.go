@@ -19,8 +19,8 @@ type NodeNotFoundError struct{ ID string }
 
 func (e *NodeNotFoundError) Error() string { return fmt.Sprintf("node %q not found", e.ID) }
 
-// ErrDeleteNotConfirmed: the worker answered a delete, but didn't say it was done.
-var ErrDeleteNotConfirmed = errors.New("the worker didn't confirm the delete, it may still be running")
+// ErrDeleteNotConfirmed: the node is gone from the master, but its worker couldn't be stopped.
+var ErrDeleteNotConfirmed = errors.New("node removed from the master, but its worker couldn't be stopped")
 
 // NodeUpdate is a node edit: a field left nil isn't sent, so it stays as it is.
 type NodeUpdate struct {

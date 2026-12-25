@@ -235,7 +235,7 @@ func (r *masterCliController) DiscoverNodes(res http.ResponseWriter, req *http.R
 func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Request) {
 	id := req.URL.Query().Get("id")
 
-	flag, err := r.Store.DeleteNode(id)
+	flag, err := r.Store.MasterDeleteWorkerNode(id)
 
 	if !flag {
 		if err != nil {
@@ -247,7 +247,7 @@ func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Requ
 			return
 
 		}
-		utils.SendSuccess(res, http.StatusPartialContent, "NODE ONLY DELETED ON MASTER CAN'T DELETE NODE MACHINE AND KILL NODE DAEMON", nil)
+		utils.SendSuccess(res, http.StatusPartialContent, "NODE DELETED ON MASTER, CAN'T KILL THE WORKER, STOP IT MANUALLY", nil)
 		return
 	}
 	utils.SendSuccess(res, http.StatusOK, "DELETION OF NODE IS SUCCESSFULL", nil)

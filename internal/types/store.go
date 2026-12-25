@@ -521,7 +521,17 @@ func (s *STORE) AddMasterInfoForWorker(masterInfo MASTER_NODE_INFO) error {
 	return nil
 }
 
-func (s *STORE) DeleteNode(id string) (bool, error) {
+func (s *STORE) updateMasterPayloadWithoutLock(newPayload MASTER_STORE_PAYLOAD) error {
+	newPayloadByte, err := json.Marshal(newPayload)
+
+	if err != nil {
+		return err
+	}
+	s.PAYLOAD = string(newPayloadByte)
+	return s.save()
+
+}
+func (s *STORE) MasterDeleteWorkerNode(id string) (bool, error) {
 	masterPayload, err := s.MasterPayload()
 	if err != nil {
 		return false, err
@@ -529,9 +539,30 @@ func (s *STORE) DeleteNode(id string) (bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, node := range masterPayload.Nodes {
+	for idx, node := range masterPayload.Nodes {
 		if id == node.ID {
-			return node.Delete()
+			newNodesList := slices.Delete(masterPayload.Nodes, idx, idx+1)
+			newMasterPayload := MASTER_STORE_PAYLOAD{
+				Nodes: newNodesList,
+			}
+
+			flag, _ := node.Delete()
+			err = s.updateMasterPayloadWithoutLock(newMasterPayload)
+
+			if err != nil {
+				return false, err
+			}
+
+			s.PINGING_CHANNEL <- PingChannelType{
+				ID:        id,
+				NAME:      node.NAME,
+				IP:        node.IP,
+				PORT:      node.PORT,
+				ROLE:      "worker",
+				OPERATION: DELETE,
+			}
+
+			return flag, nil
 		}
 	}
 

@@ -45,6 +45,7 @@ func httpPingCall(daemonState *daemon.Daemon, client *http.Client, inputMsg *dev
 			PORT: info.PORT,
 			NAME: info.NAME,
 		}
+		defer cancel()
 		return
 	}
 

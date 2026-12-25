@@ -3,7 +3,7 @@
 **Turn the machines on your local network into one cloud.**
 
 > [!WARNING]
-> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Each side saves the other's status (`ONLINE`, `NO_RESP`, `OFFLINE`, `UNKNOWN`). The `orbit` CLI can show, update and discover nodes on the master. There are no workloads yet. See [Status](#status) for exactly what exists today.
+> Orbit is in **early development** and is **not production-ready**. A master and its workers can find each other over mDNS, pair, find each other again after a restart, and ping each other every 5 seconds. Each side saves the other's status (`ONLINE`, `NO_RESP`, `OFFLINE`, `UNKNOWN`). The `orbit` CLI can show, update, delete and discover nodes on the master. There are no workloads yet. See [Status](#status) for exactly what exists today.
 
 ---
 
@@ -105,11 +105,11 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Pairing: master sends its info to the worker, worker replies with its node, master saves it (a known id is updated, a new id is added) | ✅ Implemented |
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
-| Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; a removed node isn't un-pinged) |
-| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only; `delete` wipes and stops the worker, but the master still keeps the node) |
+| Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; deleting a node stops its pings) |
+| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
-| End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing and `orbit nodes discover`) |
+| End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing, `orbit nodes discover` and `orbit nodes delete`) |
 | Unit tests and CI | 🛠 Not built |
 
 ### How it works today
@@ -176,7 +176,7 @@ Each daemon runs one ping loop (`utils.ProcessPingMessages`), started before its
    - **New id:** starts a pinger (`PING STARTED`).
    - **Known id, same address:** nothing changes (`PING UNCHANGED`).
    - **Known id, new address:** updates the address under a mutex (`PING UPDATED`). The pinger uses it from its next tick.
-   - **`DELETE`:** not handled yet (logged and ignored).
+   - **`DELETE`:** stops that id's pinger (`PING STOPPED`); an unknown id is ignored. The master sends it when a node is deleted.
 3. Each pinger calls `GET /worker/ping` (master → worker) or `GET /master/ping` (worker → master) every 5 seconds, with a 2 s timeout, and logs `PING OK` on `200`.
 4. A device that fails 2 pings in a row is sent as `OFFLINE` on the output channel. `ProcessOutputMsgChan` reads it and saves it (`SetNodeStatus` on the master, `SetMasterStatus` on the worker). `NO_RESP` and recovery to `ONLINE` aren't sent yet (retry rework in progress).
 
@@ -247,7 +247,8 @@ Node fields: `id`, `name`, `ip`, `port`, `totalCPU`, `usedCPU`, `totalMemory`, `
 - **No discovery on a master restart.** If the master and a worker both restart on new ports while the other is down, they don't find each other again.
 - **mDNS on macOS:** Go's `grandcat/zeroconf` stalls on macOS (see `dev/NOTES.md` #4). Run Orbit in the Linux container for now.
 - **Ping results are partly saved:** a failing device is saved as `OFFLINE`, but it isn't set back to `ONLINE` by a ping, only by pairing or a reconcile.
-- **Removed nodes keep being pinged:** the ping loop doesn't handle `DELETE` yet, and there's no way to stop a pinger.
+- **Deleting a worker wipes its whole `~/.orbit`.** If a master runs under the same user on that machine, its `master.json` and `master.sock` are deleted too.
+- **Deleting an unreachable node is slow:** the master waits up to 5 s for the worker, and other requests that need the store wait too.
 - **Old duplicates stay:** mDNS pairing now updates a known id instead of appending it. A store saved before this change can still hold the same id twice; `UpdateNode` updates only the first one.
 - **Stale address:** if both the master and a worker move ports while the other is down, neither can reach the other.
 - **No single-instance lock:** a second daemon of the same role on the same machine moves to a random port and shares the same store file.
@@ -378,7 +379,7 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 | `orbit nodes list [--status ONLINE]` | Lists the saved nodes |
 | `orbit nodes get <node-id>` | Shows one node in full |
 | `orbit nodes update <node-id> [flags]` | Changes a node's name, limits or metadata |
-| `orbit nodes delete <node-id> [--yes]` | Stops a node's worker and wipes its data |
+| `orbit nodes delete <node-id> [--yes]` | Removes a node from the master, stops its worker and wipes its data |
 | `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
 
 `orbit nodes list` shows the first 8 characters of each node's ID, and `<node-id>` accepts any start of an ID that matches one node. `orbit nodes get` and `-o json` show the full ID.
@@ -397,7 +398,12 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 ./bin/orbit nodes list -o json | jq '.[].name'
 ```
 
-`orbit nodes delete` wipes the worker's data and stops it. This can't be undone, so it asks first; `--yes` (`-y`) skips the question and is required when there's no terminal, such as in a script. It takes one node at a time. The master doesn't remove the node from its list yet, so a deleted node still shows up, as `OFFLINE`. If the worker can't be reached, the command fails.
+`orbit nodes delete` wipes the worker's data, stops it and removes the node from the master. This can't be undone, so it asks first; `--yes` (`-y`) skips the question and is required when there's no terminal, such as in a script. It takes one node at a time.
+
+If the master can't stop the worker (it's down or unreachable, for example), the node is still removed from the master, and the command tells you to finish the job on the worker's machine:
+
+1. Stop `orbitd`.
+2. Delete `~/.orbit/worker.json`. A worker that still has it adds itself back to the master when it restarts.
 
 Results go to stdout; progress and errors go to stderr, and an error exits 1. Global flags:
 
@@ -495,6 +501,8 @@ Each test starts real `orbitd` daemons in Docker (1 master and 3 workers), runs 
 |---|---|
 | `TestWorkersPair` | The master finds and pairs with all 3 workers, and they show as `ONLINE` |
 | `TestDiscoverNewWorkers` | 2 workers added later are unknown until `orbit nodes discover` runs; then all 5 are `ONLINE` |
+| `TestDeleteOneWorker` | `orbit nodes delete` removes the node from the master, stops its worker and stops its pings |
+| `TestDeleteDeadWorker` | A killed worker's node is still removed, and the CLI says to stop the worker by hand |
 
 To add a test, create a `*_test.go` file in `e2e/` that starts with `//go:build e2e`, and call `startContainer(t)` first.
 
