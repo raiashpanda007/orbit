@@ -2,6 +2,7 @@ package types
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"strconv"
@@ -94,4 +95,30 @@ func (n *NODE) Delete() (bool, error) {
 	}
 
 	return true, nil
+}
+
+func (n *NODE) MasterKill() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	endpoint := "http://" + net.JoinHostPort(n.IP, strconv.Itoa(n.PORT)) + "/kill"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, endpoint, nil)
+
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := &http.Client{}
+
+	res, err := client.Do(req)
+
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("worker replied %d to kill", res.StatusCode)
+	}
+	return nil
 }

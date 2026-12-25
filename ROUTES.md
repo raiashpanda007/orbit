@@ -38,12 +38,13 @@ Every reply has this shape:
 | `GET /nodes/{nodeID}?id=` | `orbit nodes get <id>` | One node | node | 200, 404, 500 |
 | `PUT /nodes/{nodeID}?id=` | `orbit nodes update <id>` | Edits a node on the worker, then on the master | node | 200, 400, 404, 500, 502 |
 | `POST /nodes/` | `orbit nodes discover` | Browses mDNS, pairs with workers, returns the new ones. Takes about 12 s | `[node, ...]` | 200, 201, 500 |
+| `POST /nodes/{nodeID}/kill?id=` | `orbit nodes kill <id>` | Stops the worker (its `PATCH /kill`). The node and the worker's data stay | none | 200, 404, 500 |
 | `DELETE /nodes/{nodeID}?id=` | `orbit nodes delete <id>` | Wipes and stops the worker. The node stays in the master's store, see [below](#delete-node) | none | 200, 206, 404, 500 |
 
 Notes:
 
 - The handlers read the node ID from `?id=`, not from the path. The CLI sends both. Without `?id=`, `GET /nodes/{nodeID}` returns the whole list.
-- `get`, `update` and `delete` call `GET /nodes` first, to turn a short ID into the full one.
+- `get`, `update`, `kill` and `delete` call `GET /nodes` first, to turn a short ID into the full one.
 - `PUT` body: any of `name`, `totalCPU`, `totalMemory`, `totalStorage`, `metadata`. Other fields are rejected with 400. Each total must be at least 1 and at most the node's capacity.
 - `PUT` returns 502 if the worker does not accept the edit. The master then saves nothing.
 - `POST /nodes/` returns 200 when it finds new nodes and 201 when it finds none. The `message` text is wrong in both cases; the CLI ignores it.

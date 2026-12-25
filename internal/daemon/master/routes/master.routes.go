@@ -36,5 +36,6 @@ func MasterCliRouter(daemonState *daemon.Daemon) chi.Router {
 	router.Put("/nodes/{nodeID}", ctrl.UpdateNode)
 	router.Post("/nodes/", ctrl.DiscoverNodes)
 	router.Delete("/nodes/{nodeID}", ctrl.DeleteNode)
+	router.Post("/nodes/{nodeID}/kill", ctrl.KillNode)
 	return router
 }

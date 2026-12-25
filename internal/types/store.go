@@ -568,3 +568,27 @@ func (s *STORE) MasterDeleteWorkerNode(id string) (bool, error) {
 
 	return false, ErrNodeNotFound
 }
+
+func (s *STORE) MasterKillWorkerNode(id string) error {
+	masterPayload, err := s.MasterPayload()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	newMasterPayload := masterPayload
+
+	for idx, node := range masterPayload.Nodes {
+		if id == node.ID {
+			err = node.MasterKill()
+			if err != nil {
+				return err
+			}
+			node.Status = OFFLINE
+			newMasterPayload.Nodes[idx] = node
+			return s.updateMasterPayloadWithoutLock(newMasterPayload)
+
+		}
+	}
+	return ErrNodeNotFound
+}

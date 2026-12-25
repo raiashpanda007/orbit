@@ -15,5 +15,6 @@ func WorkerMaster(daemonState *daemon.Daemon, discoverChan chan<- bool) chi.Rout
 	router.Put("/update", controller.UpdateNode)
 	router.Get("/worker/ping", controller.HealthCheck)
 	router.Delete("/delete", controller.DeleteWorker)
+	router.Patch("/kill", controller.KillWorker)
 	return router
 }

@@ -93,6 +93,18 @@ func (c *Client) DeleteNode(ctx context.Context, id string) error {
 	return nodeError(id, err)
 }
 
+// KillNode makes a node's worker stop. Its data stays, so it rejoins when started again.
+// id can be the start of the node's ID.
+func (c *Client) KillNode(ctx context.Context, id string) error {
+	id, err := c.fullNodeID(ctx, id)
+	if err != nil {
+		return err
+	}
+	path := "/nodes/" + url.PathEscape(id) + "/kill?id=" + url.QueryEscape(id)
+	err = c.do(ctx, request{method: http.MethodPost, path: path, timeout: requestTimeout}, nil)
+	return nodeError(id, err)
+}
+
 // DiscoverNodes makes the master look for workers and returns only the new ones.
 func (c *Client) DiscoverNodes(ctx context.Context) ([]types.NODE, error) {
 	var nodes []types.NODE

@@ -106,7 +106,7 @@ Checked against the tree on 3 Dec 2026. "Partial" means the code is in the repo 
 | Reconcile after a master restart (master pushes its new details to every saved worker, marks each `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Reconcile after a worker restart (worker sends its node to the saved master, marks the master `ONLINE` / `NO_RESP`) | ✅ Implemented |
 | Ongoing health checks / heartbeats | 🟡 Partial (master and worker ping each other every 5 s; a failing device is saved as `OFFLINE`, but `NO_RESP` and recovery to `ONLINE` from pings aren't sent yet; deleting a node stops its pings) |
-| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only) |
+| CLI ↔ daemon: `orbit status` and `orbit nodes list / get / update / kill / delete / discover` over `~/.orbit/master.sock` | 🟡 Partial (master only) |
 | Resource reporting (CPU, memory, disk) | 🟡 Partial (fixed placeholder values) |
 | Workload scheduling | 🛠 Not built |
 | End-to-end tests of the basic flow (`make e2e`) | ✅ Implemented (pairing, `orbit nodes discover` and `orbit nodes delete`) |
@@ -379,6 +379,7 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 | `orbit nodes list [--status ONLINE]` | Lists the saved nodes |
 | `orbit nodes get <node-id>` | Shows one node in full |
 | `orbit nodes update <node-id> [flags]` | Changes a node's name, limits or metadata |
+| `orbit nodes kill <node-id> [--yes]` | Stops a node's worker; its data and its place on the master are kept |
 | `orbit nodes delete <node-id> [--yes]` | Removes a node from the master, stops its worker and wipes its data |
 | `orbit nodes discover` | Looks for new workers on the network (about 12 s) |
 
@@ -397,6 +398,8 @@ The commands talk to the `orbitd master` running on the same machine, over `~/.o
 ./bin/orbit nodes update <node-id> --name build-box --memory 512MiB --metadata gpu,rack-1
 ./bin/orbit nodes list -o json | jq '.[].name'
 ```
+
+`orbit nodes kill` stops the worker's daemon and nothing else, so it rejoins when you start `orbitd` on that machine again. It asks first, like `delete`, because a restart needs that machine; `--yes` (`-y`) skips the question.
 
 `orbit nodes delete` wipes the worker's data, stops it and removes the node from the master. This can't be undone, so it asks first; `--yes` (`-y`) skips the question and is required when there's no terminal, such as in a script. It takes one node at a time.
 

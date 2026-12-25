@@ -23,6 +23,7 @@ type MasterCLIcontroller interface {
 	UpdateNode(res http.ResponseWriter, req *http.Request)
 	DiscoverNodes(res http.ResponseWriter, req *http.Request)
 	DeleteNode(res http.ResponseWriter, req *http.Request)
+	KillNode(res http.ResponseWriter, req *http.Request)
 }
 
 // nodeUpdateSchema is the CLI's node edit: a field left out (nil) stays as it is.
@@ -251,4 +252,20 @@ func (r *masterCliController) DeleteNode(res http.ResponseWriter, req *http.Requ
 		return
 	}
 	utils.SendSuccess(res, http.StatusOK, "DELETION OF NODE IS SUCCESSFULL", nil)
+}
+
+func (r *masterCliController) KillNode(res http.ResponseWriter, req *http.Request) {
+	id := req.URL.Query().Get("id")
+	err := r.Store.MasterKillWorkerNode(id)
+
+	if err == types.ErrNodeNotFound {
+		utils.SendError(res, http.StatusNotFound, "No node found for id "+id, err)
+		return
+	}
+	if err != nil {
+		utils.SendError(res, http.StatusInternalServerError, "Unable to kill node", err)
+		return
+	}
+	utils.SendSuccess(res, http.StatusOK, "Node killed to restart it again go back to the machine", nil)
+
 }
